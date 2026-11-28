@@ -45,6 +45,27 @@
     ]
   },
   {
+    "tag_name": "comagg_r1c2",
+    "tag_allowed_in": [
+      "BY",
+      "SubRES"
+    ],
+    "valid_fields": [
+      {
+        "name": "commname",
+        "aliases": [
+          "commodity"
+        ],
+        "use_name": "commodity",
+        "row_ignore_symbol": [
+          "\\I:",
+          "*"
+        ],
+        "remove_any_row_if_absent": true
+      }
+    ]
+  },
+  {
     "tag_name": "comemi",
     "tag_allowed_in": [
       "BY",
@@ -57,6 +78,39 @@
           "commodity"
         ],
         "use_name": "other_indexes",
+        "row_ignore_symbol": [
+          "\\I:",
+          "*"
+        ],
+        "remove_any_row_if_absent": true
+      }
+    ]
+  },
+  {
+    "tag_name": "prccomemi",
+    "tag_allowed_in": [
+      "BY",
+      "SubRES"
+    ],
+    "valid_fields": [
+      {
+        "name": "techname",
+        "aliases": [
+          "process"
+        ],
+        "use_name": "pset_pn",
+        "row_ignore_symbol": [
+          "\\I:",
+          "*"
+        ],
+        "remove_any_row_if_absent": true
+      },
+      {
+        "name": "commname",
+        "aliases": [
+          "commodity"
+        ],
+        "use_name": "commodity",
         "row_ignore_symbol": [
           "\\I:",
           "*"
@@ -929,7 +983,8 @@
         "row_ignore_symbol": [
           "\\I:",
           "*"
-        ]
+        ],
+        "comma-separated-list": true
       },
       {
         "name": "side",
@@ -2489,7 +2544,8 @@
         "row_ignore_symbol": [
           "\\I:",
           "*"
-        ]
+        ],
+        "comma-separated-list": true
       },
       {
         "name": "value",

@@ -209,7 +209,10 @@ def remove_tables_with_formulas(
     def has_formulas(table):
         has = table.dataframe.map(is_formula).any(axis=None)
         if has:
-            logger.warning(f"Excluding table {table.tag} because it has formulas")
+            logger.warning(
+                f"Excluding table {table.tag} because it has formulas"
+                f" ({table.filename}, {table.sheetname}, {table.range})"
+            )
         return has
 
     return [table for table in tables if not has_formulas(table)]
@@ -302,6 +305,9 @@ def revalidate_input_tables(
     return result
 
 
+tag_aliases = {"~TFM_UPD-N": "~TFM_UPD"}
+
+
 def normalize_tags_columns(
     config: Config,
     tables: list[EmbeddedXlTable],
@@ -329,6 +335,8 @@ def normalize_tags_columns(
         parts = table.tag.split(":")
         # assert len(parts) <= 2
         newtag = parts[0].upper()
+        # Veda's ~TFM_UPD-N updates existing records like ~TFM_UPD
+        newtag = tag_aliases.get(newtag, newtag)
         defaults = parts[1].strip() if len(parts) > 1 else None
 
         df = table.dataframe
@@ -1657,10 +1665,24 @@ def convert_com_tables(
             "index_column": "other_indexes",
             "other_column": "commodity",
         },
+        # ~COMAGG_R1C2: the rows are the components, the header columns the aggregates
+        Tag.comagg_r1c2: {
+            "attribute": "com_agg",
+            "index_column": "commodity",
+            "other_column": "other_indexes",
+        },
     }
     result = []
     for table in tables:
-        if table.tag not in convert_tags:
+        if table.tag == Tag.prccomemi:
+            # ~PRCCOMEMI: emission factors (columns: input commodities) of the emission CommName for the
+            # processes matching TechName; kept in long format and applied by apply_prccomemi
+            df = table.dataframe
+            data_columns = [c for c in df.columns if c not in {"pset_pn", "commodity"}]
+            df, names = utils.explode(df, data_columns)
+            df["cg"] = names.str.upper()
+            result.append(replace(table, dataframe=df.reset_index(drop=True)))
+        elif table.tag not in convert_tags:
             result.append(table)
         else:
             target_tag = Tag.fi_t
@@ -1795,6 +1817,66 @@ def create_model_topology(
     return tables
 
 
+def apply_topology_insertions(
+    config: Config,
+    tables: list[EmbeddedXlTable],
+    model: TimesModel,
+) -> list[EmbeddedXlTable]:
+    """~TFM_TOPINS: the commodities matching Cset_CN become inputs (value IN) or outputs (OUT) of the
+    processes matching the Pset_* columns (PN: name, CI/CO: an input/output commodity), as in Veda."""
+    insertions = [t for t in tables if t.tag == Tag.tfm_topins]
+    if not insertions:
+        return tables
+    top = model.topology
+    new_rows = []
+    for table in insertions:
+        for _, row in table.dataframe.iterrows():
+            io = str(row.get("value", "")).strip().upper()
+            pattern = row.get("cset_cn")
+            if io not in {"IN", "OUT"} or pd.isna(pattern):
+                continue
+            here = top[top["region"] == row["region"]]
+            processes = set(here["process"])
+            for col, side in (("pset_pn", None), ("pset_ci", "IN"), ("pset_co", "OUT")):
+                if pd.isna(row.get(col)):
+                    continue
+                if side is None:
+                    names = here[["process"]].drop_duplicates()
+                    matched = filter_by_pattern(
+                        df_indexed_by_col(names, "process"), str(row[col]).upper()
+                    )
+                else:
+                    flows = here[here["io"].str.startswith(side)]
+                    coms = filter_by_pattern(
+                        df_indexed_by_col(flows[["commodity"]], "commodity"),
+                        str(row[col]).upper(),
+                    )
+                    matched = set(flows.loc[flows["commodity"].isin(coms), "process"])
+                processes &= matched
+            names = pd.concat(
+                [here[["commodity"]], pd.DataFrame({"commodity": [str(pattern).upper()]})]
+            )
+            commodities = filter_by_pattern(
+                df_indexed_by_col(names, "commodity"), str(pattern).upper()
+            )
+            for process in sorted(processes):
+                for commodity in sorted(commodities):
+                    new_rows.append(
+                        {
+                            "region": row["region"],
+                            "process": process,
+                            "commodity": commodity,
+                            "io": io,
+                            **{c: row.get(c) for c in dm_cols},
+                        }
+                    )
+    if new_rows:
+        model.topology = pd.concat(
+            [top, pd.DataFrame(new_rows)], ignore_index=True
+        ).drop_duplicates(subset=["region", "process", "commodity", "io"], keep="first")
+    return [t for t in tables if t.tag != Tag.tfm_topins]
+
+
 def generate_dummy_processes(
     config: Config,
     tables: list[EmbeddedXlTable],
@@ -1813,6 +1895,7 @@ def generate_dummy_processes(
             ["IMPNRGZ", "Dummy Import of NRG", "PJ", "NRG"],
             ["IMPMATZ", "Dummy Import of MAT", "MT", "MAT"],
             ["IMPDEMZ", "Dummy Import of DEM", "PJ", "DEM"],
+            ["IMPDUCZ", "Dummy Import of UC", "PJ", "NRG"],
         ]
 
         process_declarations = pd.DataFrame(
@@ -2115,7 +2198,7 @@ def process_transform_tables(
         if tag not in tfm_tags:
             result.append(table)
 
-        elif tag in tfm_tags and tag != Tag.tfm_topins:
+        elif tag in tfm_tags:
             df = table.dataframe
 
             # Standardize column names
@@ -2535,6 +2618,7 @@ def query(
     limtype: str | list[str] | None,
     val: int | float | None,
     module: str | list[str] | None,
+    timeslice: str | list[str] | None = None,
 ) -> pd.Index:
     query_fields = {
         "process": process,
@@ -2545,6 +2629,7 @@ def query(
         "limtype": limtype,
         "value": val,
         "module_name": module,
+        "timeslice": timeslice,
     }
 
     def is_missing(field):
@@ -2744,6 +2829,15 @@ def _project_demands(tables: dict[str, DataFrame], base_year: int) -> DataFrame:
     return projected_demands.drop(columns="multiplier")
 
 
+_alias_fixed_index = {
+    "EFF": "ACT",
+    "EFFICIENCY": "ACT",
+    "VDA_EFF": "ACT",
+    "ENVACT": "ACT",
+    "ENV_ACT": "ACT",
+}
+
+
 def _process_query(
     idx_and_row: tuple[Any, pd.Series], table: DataFrame, tag: Tag
 ) -> DataFrame | None:
@@ -2767,7 +2861,18 @@ def _process_query(
         row.get("limtype"),
         row.get("val_cond"),
         source_module,
+        # a TimeSlice in a TFM_UPD/TFM_MIG row selects the records of that timeslice (as in Veda)
+        row.get("timeslice"),
     )
+    # Veda aliases that fix an index (EFF is ACT_EFF of the activity, ENV_ACT is FLO_EMIS of it) only
+    # update records given with an alias fixing the same index (an EFF update leaves the CEFF ones)
+    fixed = _alias_fixed_index.get(str(row.get("original_attr", "")).upper())
+    if fixed and not rows_to_update.empty and "original_attr" in table.columns:
+        same = (
+            table.loc[rows_to_update, "original_attr"].astype(str).str.upper().map(_alias_fixed_index)
+            == fixed
+        )
+        rows_to_update = rows_to_update[same.to_numpy()]
     if rows_to_update.empty:
         logger.info(f"A {tag.value} row generated no records.")
         return None
@@ -2936,7 +3041,9 @@ def apply_transform_tables(
         ):
             table = tables[Tag.fi_t]
             index = tables[Tag.tfm_ins]["module_name"] == data_module
-            updates = tables[Tag.tfm_ins][index].filter(table.columns, axis=1)
+            updates = tables[Tag.tfm_ins][index].filter(
+                [*table.columns, "top_check"], axis=1
+            )
             generated_records.append(updates)
 
         if (
@@ -3038,12 +3145,42 @@ def apply_transform_tables(
                 drop = drop | (i & (module_data["_merge"] == "left_only"))
                 module_data = module_data[~drop].drop(columns="_merge")
 
+            module_data = _apply_top_check(config, module_data, model.topology)
             if not module_data.empty:
                 tables[Tag.fi_t] = pd.concat(
                     [tables[Tag.fi_t], module_data], ignore_index=True
                 )
 
     return tables
+
+
+def _apply_top_check(
+    config: Config, df: DataFrame, topology: DataFrame
+) -> DataFrame:
+    """Veda's TOP_CHECK column of transformation tables (I, O or A): keep a record only for the
+    process/commodity pairs present in the topology in that direction, instead of the full cross product
+    of the matched processes and commodities."""
+    if "top_check" not in df.columns:
+        return df
+    cols = ["region", "process", "commodity"]
+    if not set(cols) <= set(df.columns):
+        return df.drop(columns="top_check")
+    check = df["top_check"].fillna("").astype(str).str.strip().str.upper()
+    drop = pd.Series(False, index=df.index)
+    for code, ios in top_check_map.items():
+        # any attribute with a process and a commodity (incl. those indexed by a group, e.g. ACT_EFF)
+        i = (check == code) & df["process"].notna() & df["commodity"].notna()
+        if not i.any():
+            continue
+        topo = topology.loc[topology["io"].isin(ios), cols].drop_duplicates()
+        found = (
+            df.loc[i, cols]
+            .reset_index()
+            .merge(topo, on=cols, how="left", indicator=True)
+            .set_index("index")["_merge"]
+        )
+        drop[found.index[found == "left_only"]] = True
+    return df[~drop].drop(columns="top_check")
 
 
 def explode_process_commodity_cols(
@@ -3293,6 +3430,60 @@ def verify_uc_topology(
     return tables
 
 
+def add_uc_dummies(
+    config: Config,
+    tables: dict[str, DataFrame],
+    model: TimesModel,
+) -> dict[str, DataFrame]:
+    """Veda's UC dummies: for each user constraint and region, a positive (<UC>_) and a negative (<UC>-)
+    commodity imported by IMPDUCZ, entering the LHS with +1 / -1 in the start year, so that a UC can be
+    relaxed. IMPDUCZ has no activity cost unless the model gives it one."""
+    ucs = model.user_constraints
+    if not config.include_dummy_imports or ucs.empty or Tag.uc_t not in tables:
+        return tables
+    ucs = ucs[["name", "region"]].dropna().drop_duplicates()
+    ucs = ucs[ucs["region"].isin(model.internal_regions)]
+    parts = []
+    for sign, suffix, label in ((1.0, "_", "Positive"), (-1.0, "-", "Negative")):
+        part = ucs.assign(
+            commodity=ucs["name"] + suffix,
+            value=sign,
+            description=f"{label} dummy var for UC: " + ucs["name"],
+        )
+        parts.append(part)
+    dummies = pd.concat(parts, ignore_index=True)
+    commodities = dummies[["region", "commodity", "description"]].assign(
+        csets="NRG", unit="UCU"
+    )
+    model.commodities = pd.concat([model.commodities, commodities], ignore_index=True)
+    trade = pd.DataFrame(
+        {
+            "origin": "IMPEXP",
+            "in": dummies["commodity"],
+            "destination": dummies["region"],
+            "out": dummies["commodity"],
+            "process": "IMPDUCZ",
+        }
+    )
+    model.trade = pd.concat([model.trade, trade], ignore_index=True)
+    uc_ire = pd.DataFrame(
+        {
+            "uc_n": dummies["name"],
+            "side": "LHS",
+            "region": dummies["region"],
+            "year": model.start_year,
+            "process": "IMPDUCZ",
+            "commodity": dummies["commodity"],
+            "timeslice": "ANNUAL",
+            "other_indexes": "IMP",
+            "attribute": "UC_IRE",
+            "value": dummies["value"],
+        }
+    )
+    tables[Tag.uc_t] = pd.concat([tables[Tag.uc_t], uc_ire], ignore_index=True)
+    return tables
+
+
 def assign_model_attributes(
     config: Config,
     tables: dict[str, DataFrame],
@@ -3430,6 +3621,48 @@ def enforce_availability(
             how="inner",
         )
 
+    return tables
+
+
+def apply_prccomemi(
+    config: Config,
+    tables: dict[str, DataFrame],
+    model: TimesModel,
+) -> dict[str, DataFrame]:
+    """FLO_EMIS from ~PRCCOMEMI tables, as Veda does: in the start year, for each process matching the
+    TechName pattern and each input commodity of that process with a factor in the table."""
+    if Tag.prccomemi not in tables:
+        return tables
+    emi = tables.pop(Tag.prccomemi)
+    emi = emi.dropna(subset=["pset_pn", "commodity", "value"])
+    if emi.empty:
+        return tables
+    processes = df_indexed_by_col(model.processes[["process"]], "process")
+    inputs = model.topology.loc[
+        model.topology["io"] == "IN", ["region", "process", "commodity"]
+    ].drop_duplicates()
+    inputs = inputs.rename(columns={"commodity": "cg"})
+    rows = []
+    for pattern, df in emi.groupby("pset_pn"):
+        matched = filter_by_pattern(processes, str(pattern).upper())
+        found = inputs[inputs["process"].isin(matched)].merge(df, on="cg")
+        keep = ["region", "process", "cg", "commodity", "value", "source_filename"]
+        rows.append(found.reindex(columns=keep))
+    if not rows:
+        return tables
+    fi_t = tables[Tag.fi_t]
+    flo_emis = pd.concat(rows, ignore_index=True).assign(
+        attribute="FLO_EMIS",
+        original_attr="FLO_EMIS",
+        year=model.start_year,
+        timeslice="ANNUAL",
+        module_name="BASE",
+        module_type="base",
+    )
+    flo_emis["source_filename"] = flo_emis["source_filename"].fillna("")
+    flo_emis["value"] = pd.to_numeric(flo_emis["value"], errors="coerce")
+    flo_emis = flo_emis.dropna(subset=["value"]).reindex(columns=fi_t.columns)
+    tables[Tag.fi_t] = pd.concat([fi_t, flo_emis], ignore_index=True)
     return tables
 
 

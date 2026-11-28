@@ -7,6 +7,7 @@ import functools
 import gzip
 import os
 import pickle
+import re
 import shutil
 import subprocess
 import sys
@@ -59,8 +60,9 @@ def apply_composite_tag(table: datatypes.EmbeddedXlTable) -> datatypes.EmbeddedX
     df = table.dataframe
     # Check for ANSWER-style defaults
     if "=" in defaults:
-        # Split multiple comma-separated defaults / make defaults a list
-        defaults = defaults.split(",")
+        # Split multiple comma-separated defaults / make defaults a list; a value may itself be a
+        # comma-separated list (e.g. Region=AT,BE,BG), so split only before the next "Name="
+        defaults = re.split(r",\s*(?=[A-Za-z_][A-Za-z0-9_]*\s*=)", defaults)
         # Check whether there are invalid values on the list
         invalid_defaults = [default for default in defaults if "=" not in default]
         if invalid_defaults:
@@ -68,7 +70,7 @@ def apply_composite_tag(table: datatypes.EmbeddedXlTable) -> datatypes.EmbeddedX
         defaults = [default.split("=") for default in defaults if "=" in default]
         # TODO: check whether a column is allowed in a particular table type
         for col, val in defaults:
-            colname = col.lower()
+            colname, val = col.strip().lower(), val.strip()
             if colname in df.columns:
                 df[colname] = df[colname].fillna(val.upper())
             else:

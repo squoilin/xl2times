@@ -177,6 +177,7 @@ def read_xl(
         transforms.process_processes,
         transforms.fill_in_column_defaults,
         transforms.create_model_topology,
+        transforms.apply_topology_insertions,
         transforms.generate_uc_properties,
         transforms.expand_rows_parallel,  # slow
         transforms.process_tradelinks,
@@ -194,8 +195,10 @@ def read_xl(
         transforms.create_model_cgs,
         transforms.prepare_for_querying,
         transforms.apply_transform_tables,
+        transforms.apply_prccomemi,
         transforms.generate_implied_topology,
         transforms.verify_uc_topology,
+        transforms.add_uc_dummies,
         transforms.explode_process_commodity_cols,
         transforms.apply_final_fixup,
         transforms.assign_model_attributes,
