@@ -2493,7 +2493,35 @@ def generate_topology_dictionary(
         [coms[["commodity", "csets"]].drop_duplicates(), model.user_csets],
         ignore_index=True,
     )
-    pros_and_coms = model.topology[["process", "commodity", "io"]].drop_duplicates()
+    pros_and_coms = model.topology[["process", "commodity", "io"]]
+    # emission outputs given by an emission factor (ENV_ACT~ELCSCO2N...) are outputs too, as in Veda
+    fit = tables.get(Tag.fi_t)
+    if fit is not None and {"attribute", "process", "commodity"}.issubset(fit.columns):
+        env = set(coms.loc[coms["csets"] == "ENV", "commodity"])
+        i = fit["attribute"].astype(str).str.upper().isin({"ENV_ACT", "ENVACT", "FLO_EMIS"})
+        i = i & fit["commodity"].isin(env) & fit["process"].notna()
+        emissions = fit.loc[i, ["process", "commodity"]].assign(io="OUT")
+        pros_and_coms = pd.concat([pros_and_coms, emissions], ignore_index=True)
+        # and those inserted by transformation tables naming the processes (e.g. Scen_EmisCO2), which
+        # Veda's later scenarios see (Pset_CO *SCO2N for the CCS plants)
+        ins = tables.get(Tag.tfm_ins)
+        if ins is not None and {"attribute", "pset_pn", "cset_cn"}.issubset(ins.columns):
+            j = ins["attribute"].astype(str).str.upper().isin({"ENV_ACT", "ENVACT", "FLO_EMIS"})
+            rows = []
+            for prc, com in ins.loc[j, ["pset_pn", "cset_cn"]].dropna().itertuples(index=False):
+                items = [x.strip().upper() for x in f"{prc},{com}".split(",")]
+                if any("*" in x or "?" in x or x.startswith("-") for x in items):
+                    continue  # patterns: only explicit names are taken here
+                rows += [
+                    (p.strip().upper(), c.strip().upper())
+                    for p in str(prc).split(",")
+                    for c in str(com).split(",")
+                    if c.strip().upper() in env
+                ]
+            if rows:
+                inserted = pd.DataFrame(rows, columns=["process", "commodity"]).assign(io="OUT")
+                pros_and_coms = pd.concat([pros_and_coms, inserted], ignore_index=True)
+    pros_and_coms = pros_and_coms.drop_duplicates()
     i_comm_in = pros_and_coms["io"] == "IN"
     i_comm_out = pros_and_coms["io"] == "OUT"
 
