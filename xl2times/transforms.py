@@ -1558,6 +1558,17 @@ def complete_model_trade(
     """Supplement model trade with IRE flows from external regions (i.e. IMPEXP and MINRNW)."""
     veda_set_ext_reg_mapping = {"IMP": "IMPEXP", "EXP": "IMPEXP", "MIN": "MINRNW"}
     veda_ire_sets = model.custom_psets
+    # Processes declared IRE directly, in no trade link: an import from IMPEXP if they only have outputs,
+    # an export if they only have inputs (as Veda does, e.g. the ambient heat supply MINRENAHT)
+    declared = set(model.processes.loc[model.processes["sets"] == "IRE", "process"])
+    linked = set(model.trade["process"]) if "process" in model.trade.columns else set()
+    loose = declared - linked - set(veda_ire_sets["process"])
+    if loose:
+        io = model.topology[model.topology["process"].isin(loose)].groupby("process")["io"].agg(set)
+        kind = io.map(lambda s: "IMP" if s == {"OUT"} else ("EXP" if s == {"IN"} else None)).dropna()
+        if not kind.empty:
+            extra = pd.DataFrame({"sets": kind.values, "process": kind.index})
+            veda_ire_sets = pd.concat([veda_ire_sets, extra], ignore_index=True)
 
     # Index of IRE processes in model.processes
     i = model.processes["sets"] == "IRE"
@@ -1576,7 +1587,11 @@ def complete_model_trade(
         dummy_ire = dummy_ire.merge(
             pd.DataFrame(model.internal_regions, columns=["region"]), how="cross"
         )
-        dummy_ire = dummy_ire.merge(model.topology[["region", "csets", "commodity"]])
+        # every declared commodity of these types, used by a process or not (as Veda)
+        declared = model.commodities[["region", "csets", "commodity"]].drop_duplicates()
+        dummy_ire = dummy_ire.merge(
+            pd.concat([model.topology[["region", "csets", "commodity"]], declared]).drop_duplicates()
+        )
         dummy_ire = dummy_ire.drop(columns=["csets"])
         dummy_ire["io"] = "OUT"
         top_ire = pd.concat([top_ire, dummy_ire])
@@ -3705,8 +3720,12 @@ def add_uc_dummies(
         )
         parts.append(part)
     dummies = pd.concat(parts, ignore_index=True)
-    commodities = dummies[["region", "commodity", "description"]].assign(
-        csets="NRG", unit="UCU"
+    # the commodities are declared in every region (as Veda does), used in the UC's regions
+    commodities = (
+        dummies[["commodity", "description"]]
+        .drop_duplicates()
+        .merge(pd.DataFrame({"region": sorted(model.internal_regions)}), how="cross")
+        .assign(csets="NRG", unit="UCU")
     )
     model.commodities = pd.concat([model.commodities, commodities], ignore_index=True)
     trade = pd.DataFrame(
