@@ -182,6 +182,7 @@ def read_xl(
         transforms.expand_rows_parallel,  # slow
         transforms.process_tradelinks,
         transforms.merge_tables,
+        transforms.remove_zero_efficiency_processes,
         transforms.remove_invalid_values,
         transforms.include_cgs_in_topology,
         transforms.fill_in_missing_pcgs,

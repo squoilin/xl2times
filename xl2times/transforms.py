@@ -1,3 +1,6 @@
+import functools
+import json
+import os
 import re
 import time
 from collections import defaultdict
@@ -207,7 +210,9 @@ def remove_tables_with_formulas(
         return isinstance(s, str) and len(s) > 0 and s[0] == "="
 
     def has_formulas(table):
-        has = table.dataframe.map(is_formula).any(axis=None)
+        # "=2006" in Val_Cond/Attrib_Cond is a condition, not a formula
+        df = table.dataframe.drop(columns=["val_cond", "attrib_cond"], errors="ignore")
+        has = df.map(is_formula).any(axis=None)
         if has:
             logger.warning(
                 f"Excluding table {table.tag} because it has formulas"
@@ -1273,21 +1278,15 @@ def prepare_for_querying(
                 x = str(x).strip().upper()
                 return default if x in ("BOH", "EOH", "") else int(x)
 
-            df.loc[i, "year2"] = df[i].apply(
-                lambda row: (
-                    _end(row["year"].split("-")[1], 9999) if "-" in str(row["year"]) else pd.NA
-                ),
-                axis=1,
-            )
-
-            df.loc[i, "year"] = df[i].apply(
-                lambda row: (
-                    _end(row["year"].split("-")[0], 0)
-                    if "-" in str(row["year"])
-                    else (row["year"] if row["year"] != "" else pd.NA)
-                ),
-                axis=1,
-            )
+            # only the rows with a range: a given Year2 (TFM_MIG) is kept on the others
+            ranged = i & df["year"].astype(str).str.contains("-")
+            if "year2" not in df.columns:
+                df["year2"] = pd.NA
+            if ranged.any():
+                years = df.loc[ranged, "year"].astype(str)
+                df.loc[ranged, "year2"] = years.map(lambda y: _end(y.split("-")[1], 9999))
+                df.loc[ranged, "year"] = years.map(lambda y: _end(y.split("-")[0], 0))
+            df.loc[i & (df["year"].astype(str) == ""), "year"] = pd.NA
         if tag not in exclude_tags:
             for colname in df.columns:
                 # TODO make this more declarative
@@ -1771,6 +1770,15 @@ def create_model_topology(
         df = fit_table.dataframe
         cols = [col for col in columns.intersection(df.columns)]
         top_info.append(df[cols])
+        # Rows giving INPUT/OUTPUT of a commodity named in CommName (Attribute column layout, as in the
+        # base-year templates) make that commodity an input/output of the process, as in Veda
+        if {"attribute", "commodity"}.issubset(df.columns):
+            attr = df["attribute"].astype(str).str.upper()
+            keep = [c for c in ["region", "process", *dm_cols] if c in df.columns]
+            for veda_attr, io_col in (("INPUT", "commodity-in"), ("OUTPUT", "commodity-out")):
+                rows = df[(attr == veda_attr) & df["commodity"].notna()]
+                if not rows.empty:
+                    top_info.append(rows[keep].assign(**{io_col: rows["commodity"]}))
         # Rows with missing values in fi_t tables can now safely be dropped.
         df = df.dropna(subset=["value"], axis=0, ignore_index=True)
         return replace(fit_table, dataframe=df)
@@ -1814,6 +1822,37 @@ def create_model_topology(
             topology = topology.explode(col, ignore_index=True)
     model.topology = topology
 
+    return tables
+
+
+def remove_zero_efficiency_processes(
+    config: Config,
+    tables: dict[str, DataFrame],
+    model: TimesModel,
+) -> dict[str, DataFrame]:
+    """Veda creates no base-year template process in a region where its EFF is 0 (e.g. the electricity
+    autoproducers of JRC-EU-TIMES): drop the process, its topology and its data there."""
+    df = tables[Tag.fi_t]
+    if not {"attribute", "process", "region", "value"}.issubset(df.columns):
+        return tables
+    eff = df[
+        (df["attribute"].astype(str).str.upper() == "EFF")
+        & (df["module_type"] == "base")
+        & df["process"].notna()
+        & df["region"].notna()
+    ]
+    value = pd.to_numeric(eff["value"], errors="coerce")
+
+    def key(d: DataFrame) -> pd.Series:
+        return d["region"].astype(str) + "|" + d["process"].astype(str)
+
+    drop = set(key(eff[value == 0])) - set(key(eff[value != 0]))
+    if not drop:
+        return tables
+    logger.info(f"{len(drop)} base-year processes not created where their EFF is 0")
+    tables[Tag.fi_t] = df[~key(df).isin(drop)].reset_index(drop=True)
+    model.processes = model.processes[~key(model.processes).isin(drop)]
+    model.topology = model.topology[~key(model.topology).isin(drop)]
     return tables
 
 
@@ -2236,11 +2275,15 @@ def process_transform_tables(
                     value_name="value",
                     ignore_index=False,
                 )
-                df = df.sort_index().reset_index(drop=True)  # retain original row order
+                # retain original row order (AllRegions before the region columns within a row)
+                df = df.sort_index(kind="stable")
+                df["_row"] = df.index
+                df = df.reset_index(drop=True)
             # Remove any rows with missing values in the "value" column, if present
             # TODO: Should the tables without a "value" column be dropped?
             if "value" in df.columns:
                 df = df.dropna(subset=["value"], axis=0, ignore_index=True)
+            df["_from_all"] = df["region"].astype(str).str.lower() == "allregions"
             # Substitute allregions with the regions set, except if in TFM_UPD or TFM_MIG table
             if tag not in {Tag.tfm_upd, Tag.tfm_mig}:
                 df["region"] = df["region"].map(
@@ -2253,6 +2296,11 @@ def process_transform_tables(
             df = df.explode(["region"])
             # Convert region names to uppercase
             df["region"] = df["region"].str.upper()
+            # A region's own column overrides AllRegions in the same row (as in Veda)
+            if "_row" in df.columns and tag not in {Tag.tfm_upd, Tag.tfm_mig}:
+                key = df["_row"].astype(str) + "|" + df["region"].astype(str)
+                specific = set(key[~df["_from_all"]])
+                df = df[~(df["_from_all"] & key.isin(specific))]
             # Remove unknown columns and add missing known columns:
             unknown_columns = [
                 col_name
@@ -2526,6 +2574,7 @@ def process_wildcards(
                         explode=False,
                     )
 
+            df = _apply_attrib_cond(df, tables.get(Tag.fi_t))
             tables[tag] = df
 
             # TODO: Should the tool alert about the following?
@@ -2534,6 +2583,41 @@ def process_wildcards(
                 f"  process_wildcards: {tag} took {time.time() - start_time:.2f} seconds for {len(df)} rows"
             )
     return tables
+
+
+@functools.cache
+def _times_attribute_names() -> dict[str, str]:
+    """Veda attribute aliases and their TIMES names (STOCK: PRC_RESID...)."""
+    path = os.path.join(os.path.dirname(__file__), "config", "veda-attr-defaults.json")
+    with open(path) as f:
+        info = json.load(f)
+    return {k.upper(): v["times-attribute"].upper() for k, v in info.items() if "times-attribute" in v}
+
+
+def _apply_attrib_cond(df: DataFrame, fi_t: DataFrame | None) -> DataFrame:
+    """Veda's Attrib_Cond: keep the matched processes that have records of the attribute ("-ATTR": that
+    have none), e.g. -PRC_RESID for new technologies only."""
+    if fi_t is None or "attrib_cond" not in df.columns or "process" not in df.columns:
+        return df
+    rows = df["attrib_cond"].notna() & df["process"].notna()
+    if not rows.any():
+        return df
+    names = _times_attribute_names()
+    fit_attr = fi_t["attribute"].astype(str).str.upper().map(lambda a: names.get(a, a))
+    having = {}
+    df = df.copy()
+    for i in df.index[rows]:
+        keep = set(df.at[i, "process"])
+        for cond in str(df.at[i, "attrib_cond"]).split(","):
+            cond = cond.strip().upper()
+            if not cond:
+                continue
+            attr = names.get(cond.lstrip("-"), cond.lstrip("-"))
+            if attr not in having:
+                having[attr] = set(fi_t.loc[fit_attr == attr, "process"].dropna().astype(str).str.upper())
+            keep = keep - having[attr] if cond.startswith("-") else keep & having[attr]
+        df.at[i, "process"] = sorted(keep)
+    return df
 
 
 def _match_wildcards(
@@ -2864,6 +2948,12 @@ def _process_query(
         # a TimeSlice in a TFM_UPD/TFM_MIG row selects the records of that timeslice (as in Veda)
         row.get("timeslice"),
     )
+    if os.environ.get("XL2TIMES_DEBUG_ATTR", "").upper() == str(row["attribute"]).upper():
+        logger.warning(
+            f"{tag.value} {row['attribute']} region={row.get('region')} year={row.get('year')}"
+            f" module={source_module} processes={str(row.get('process'))[:80]}"
+            f" commodities={str(row.get('commodity'))[:80]}: {len(rows_to_update)} records"
+        )
     # Veda aliases that fix an index (EFF is ACT_EFF of the activity, ENV_ACT is FLO_EMIS of it) only
     # update records given with an alias fixing the same index (an EFF update leaves the CEFF ones)
     fixed = _alias_fixed_index.get(str(row.get("original_attr", "")).upper())
@@ -2884,7 +2974,9 @@ def _process_query(
     if tag == Tag.tfm_mig:
         # Modify values in all '*2' columns
         for c, v in row.items():
-            if str(c).endswith("2") and v is not None:
+            # only the target columns that are given (NaN in an empty Year2/Attribute2... column)
+            given = isinstance(v, list) or (v is not None and not pd.isna(v))
+            if str(c).endswith("2") and given and str(c)[:-1] in new_rows.columns:
                 new_rows.loc[:, str(c)[:-1]] = v
 
     # Evaluate 'value' column based on existing values
@@ -2973,6 +3065,53 @@ def _generate_new_records(
     return new_tables
 
 
+def _condition_value(cond) -> float | None:
+    """The value of an equality condition of Val_Cond ("=2006" or 2006); None for other conditions."""
+    text = str(cond).strip()
+    if text.startswith("="):
+        text = text[1:].strip()
+    try:
+        return float(text)
+    except ValueError:
+        logger.warning(f"Val_Cond {cond!r} not supported, row skipped")
+        return None
+
+
+_commodity_columns = [
+    "commodity",
+    "commodity-in",
+    "commodity-out",
+    "commodity-in-aux",
+    "commodity-out-aux",
+]
+
+
+def _with_effective_commodity(
+    config: Config, df: DataFrame, start_year: int | None = None
+) -> DataFrame:
+    """The table with "commodity" filled, where missing, from the column that gives the commodity of each
+    record's attribute (INPUT: commodity-in, OUTPUT: commodity-out...), and a missing year as the start
+    year, so that a Cset or a Year in TFM_UPD/TFM_MIG matches the records as in Veda."""
+    if start_year is not None and "year" in df.columns:
+        df = df.assign(year=df["year"].fillna(start_year))
+    if "original_attr" not in df.columns:
+        return df
+    com = df["commodity"].copy() if "commodity" in df.columns else pd.Series(pd.NA, index=df.index)
+    defaults = config.veda_attr_defaults.get("cg", {})
+    missing = com.isna()
+    for attr in df.loc[missing, "original_attr"].dropna().unique():
+        cols = [
+            c
+            for c in defaults.get(str(attr).upper(), [])
+            if c in _commodity_columns and c in df.columns
+        ]
+        i = missing & (df["original_attr"] == attr)
+        for c in cols:
+            fill = i & com.isna()
+            com[fill] = df.loc[fill, c]
+    return df.assign(commodity=com)
+
+
 def apply_transform_tables(
     config: Config,
     tables: dict[str, DataFrame],
@@ -3041,9 +3180,23 @@ def apply_transform_tables(
         ):
             table = tables[Tag.fi_t]
             index = tables[Tag.tfm_ins]["module_name"] == data_module
-            updates = tables[Tag.tfm_ins][index].filter(
-                [*table.columns, "top_check"], axis=1
-            )
+            inserts = tables[Tag.tfm_ins][index]
+            if "val_cond" in inserts.columns and inserts["val_cond"].notna().any():
+                # Val_Cond (e.g. "=2006"): the value replaces the records that have that value, as an update
+                conditional = inserts[inserts["val_cond"].notna()]
+                inserts = inserts[inserts["val_cond"].isna()]
+                conditional = conditional.assign(
+                    val_cond=conditional["val_cond"].map(_condition_value)
+                ).dropna(subset=["val_cond"])
+                new_tables = _generate_new_records(
+                    _with_effective_commodity(config, table, model.start_year),
+                    conditional,
+                    Tag.tfm_upd,
+                    data_module,
+                )
+                if new_tables:
+                    generated_records.append(pd.concat(new_tables, ignore_index=True))
+            updates = inserts.filter([*table.columns, "top_check"], axis=1)
             generated_records.append(updates)
 
         if (
@@ -3100,7 +3253,7 @@ def apply_transform_tables(
         ):
             index = tables[Tag.tfm_upd]["module_name"] == data_module
             updates = tables[Tag.tfm_upd][index]
-            table = tables[Tag.fi_t]
+            table = _with_effective_commodity(config, tables[Tag.fi_t], model.start_year)
 
             new_tables = _generate_new_records(table, updates, Tag.tfm_upd, data_module)
 
@@ -3113,13 +3266,14 @@ def apply_transform_tables(
         ):
             index = tables[Tag.tfm_mig]["module_name"] == data_module
             updates = tables[Tag.tfm_mig][index]
-            table = tables[Tag.fi_t]
+            table = _with_effective_commodity(config, tables[Tag.fi_t], model.start_year)
 
             new_tables = _generate_new_records(table, updates, Tag.tfm_mig, data_module)
 
             if new_tables:
                 generated_records.append(pd.concat(new_tables, ignore_index=True))
 
+        generated_records = [g for g in generated_records if not g.empty]
         if generated_records:
             module_data = pd.concat(generated_records, ignore_index=True)
             module_type = module_data["module_type"].iloc[0]
@@ -3866,7 +4020,7 @@ def apply_final_fixup(
         )
         # Index of region/process with STOCK specified only once
         i_single_stock = ~df_rp.index.duplicated(keep=False)
-        i_single_stock = i_single_stock & (df_rp["value"] != 0)
+        # (Veda also writes the end-of-life zero of a zero stock)
         # TODO: TIMES already handles this. Drop?
         if any(i_single_stock):
             default_life = 30
@@ -3981,6 +4135,13 @@ def apply_final_fixup(
         i = (df["module_type"] == "syssettings") & duplicated
         if any(i):
             df = df[~i]
+
+    # Veda writes no VDA_FLOP of 1 for the primary output: it is the activity itself
+    df = df.reset_index(drop=True)
+    pcg = model.processes[["region", "process", "primarycg"]].drop_duplicates()
+    flop = df[(df["attribute"] == "VDA_FLOP") & (df["value"] == 1)][["region", "process", "cg"]]
+    flop = flop.reset_index().merge(pcg, on=["region", "process"])
+    df = df.drop(index=flop.loc[flop["cg"] == flop["primarycg"], "index"])
 
     tables[Tag.fi_t] = df.reset_index(drop=True)
 
