@@ -1331,6 +1331,21 @@ def include_cgs_in_topology(
     model: TimesModel,
 ) -> dict[str, DataFrame]:
     """Include commodity groups in model topology."""
+    # Veda: a process with no PrimaryCG whose ACTFLO is given on a default group (CommName DEMO, as the
+    # base-year cars' occupancy) has that group as its PCG, not the group's single commodity
+    fit, fip = tables[Tag.fi_t], tables[Tag.fi_process]
+    if {"attribute", "process"}.issubset(fit.columns):
+        on_group = pd.Series(pd.NA, index=fit.index, dtype=object)
+        for col in ("other_indexes", "commodity"):
+            if col in fit.columns:
+                on_group = on_group.fillna(fit[col].where(fit[col].isin(default_pcg_suffixes)))
+        i = fit["attribute"].astype(str).str.upper().isin({"ACTFLO", "PRC_ACTFLO"}) & on_group.notna()
+        group = on_group[i].groupby(fit.loc[i, "process"]).last()
+        j = fip["primarycg"].isna() & fip["process"].isin(group.index)
+        fip.loc[j, "primarycg"] = fip.loc[j, "process"].map(group)
+        prc = model.processes
+        j = prc["primarycg"].isna() & prc["process"].isin(group.index)
+        prc.loc[j, "primarycg"] = prc.loc[j, "process"].map(group)
     # Veda determines default PCG based on predetermined order and presence of OUT/IN commodity
     columns = ["region", "process", "primarycg"]
     i = tables[Tag.fi_process]["primarycg"].isin(default_pcg_suffixes)
@@ -1741,7 +1756,13 @@ def process_processes(
     result = []
     veda_sets_to_times = {"IMP": "IRE", "EXP": "IRE", "MIN": "IRE"}
     original_dfs = []
-    daynite = True if "DAYNITE" in set(model.ts_tslvl["tslvl"]) else False
+    levels = set(model.ts_tslvl["tslvl"])
+    # Veda's default timeslice levels: electricity and CHP plants DAYNITE, heat plants SEASON
+    default_tslvl = {
+        "ELE": "DAYNITE" if "DAYNITE" in levels else None,
+        "CHP": "DAYNITE" if "DAYNITE" in levels else None,
+        "HPL": "SEASON" if "SEASON" in levels else None,
+    }
 
     for table in tables:
         if table.tag != Tag.fi_process:
@@ -1749,10 +1770,11 @@ def process_processes(
         else:
             original_dfs.append(table.dataframe)
             df = table.dataframe.replace({"sets": veda_sets_to_times})
-            # Fill in missing ts level values for ELE processes
-            if daynite:
-                i = (df["sets"] == "ELE") & df["tslvl"].isna()
-                df.loc[i, "tslvl"] = "DAYNITE"
+            # Fill in missing ts level values for ELE, CHP and HPL processes
+            for pset, level in default_tslvl.items():
+                if level:
+                    i = (df["sets"] == pset) & df["tslvl"].isna()
+                    df.loc[i, "tslvl"] = level
             result.append(replace(table, dataframe=df))
 
     merged_tables = pd.concat(original_dfs, ignore_index=True)
