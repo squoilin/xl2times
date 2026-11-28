@@ -845,6 +845,8 @@ def fill_in_column_defaults(
     # The default regions for VT_* files is given by ~BookRegions_Map:
     vt_regions = defaultdict(list)
     brm = utils.single_table(tables, Tag.book_regions_map).dataframe
+    if "bookname" in brm.columns:
+        brm = brm.assign(bookname=brm["bookname"].ffill())
     for _, row in brm.iterrows():
         if row["region"] in model.internal_regions:
             vt_regions[row["bookname"]].append(row["region"])
@@ -1067,6 +1069,9 @@ def process_regions(
     model.all_regions.update(["IMPEXP", "MINRNW"])
     # Read region settings
     region_def = utils.single_table(tables, Tag.book_regions_map).dataframe
+    # A blank BookName repeats the one above (Veda reads the table that way: JRC-EU-TIMES names the book once)
+    if "bookname" in region_def.columns:
+        region_def = region_def.assign(bookname=region_def["bookname"].ffill())
     # Harmonise the dataframe
     region_def = (
         region_def.dropna(how="any")
@@ -1249,16 +1254,21 @@ def prepare_for_querying(
         if "year" in df.columns:
             i = df["year"].notna()
 
+            # a range "y1-y2"; Veda's BOH and EOH (beginning, end of horizon) are open ends
+            def _end(x, default):
+                x = str(x).strip().upper()
+                return default if x in ("BOH", "EOH", "") else int(x)
+
             df.loc[i, "year2"] = df[i].apply(
                 lambda row: (
-                    int(row["year"].split("-")[1]) if "-" in str(row["year"]) else pd.NA
+                    _end(row["year"].split("-")[1], 9999) if "-" in str(row["year"]) else pd.NA
                 ),
                 axis=1,
             )
 
             df.loc[i, "year"] = df[i].apply(
                 lambda row: (
-                    int(row["year"].split("-")[0])
+                    _end(row["year"].split("-")[0], 0)
                     if "-" in str(row["year"])
                     else (row["year"] if row["year"] != "" else pd.NA)
                 ),
@@ -2106,8 +2116,8 @@ def process_transform_tables(
             known_columns = config.known_columns[tag]
 
             # Handle Regions:
-            # Check whether any of model regions are among columns
-            if set(df.columns).isdisjoint({x.lower() for x in regions}):
+            # Check whether any of model regions (or AllRegions alone, as in JRC-EU-TIMES) are among columns
+            if set(df.columns).isdisjoint({x.lower() for x in regions} | {"allregions"}):
                 if "region" not in df.columns:
                     # If there's no region information at all, this table is for all regions:
                     df["region"] = ["allregions"] * len(df)
@@ -2194,6 +2204,9 @@ def process_transform_availability(
     result = []
     for table in tables:
         if table.tag == Tag.tfm_ava:
+            if "value" not in table.dataframe.columns:
+                raise ValueError(f"~TFM_AVA without a value column: {table.filename} {table.sheetname} "
+                                 f"{table.range}: columns {list(table.dataframe.columns)}")
             result.append(
                 replace(table, dataframe=table.dataframe.dropna(subset="value"))
             )
@@ -2939,7 +2952,10 @@ def apply_transform_tables(
                 elif row.get("process") is not None:
                     table = model.processes
                 else:
-                    assert False  # All rows match either a commodity or a process
+                    # a row whose wildcards match no process or commodity of this case (e.g. defined only in a
+                    # workbook the case does not include): Veda skips it with a warning
+                    logger.warning(f"{Tag.tfm_ins_txt.value} row matches no process or commodity: {dict(row)}")
+                    continue
 
                 # Query for rows with matching process/commodity and region
                 rows_to_update = query(

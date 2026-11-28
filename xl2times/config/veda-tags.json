@@ -397,7 +397,8 @@
         ],
         "use_name": "commodity",
         "row_ignore_symbol": [
-          "\\I:"
+          "\\I:",
+          "*"
         ],
         "comma-separated-list": true
       },
@@ -412,7 +413,8 @@
         ],
         "use_name": "commodity-in",
         "row_ignore_symbol": [
-          "\\I:"
+          "\\I:",
+          "*"
         ],
         "comma-separated-list": true
       },
@@ -428,7 +430,8 @@
         ],
         "use_name": "commodity-in-aux",
         "row_ignore_symbol": [
-          "\\I:"
+          "\\I:",
+          "*"
         ],
         "comma-separated-list": true
       },
@@ -443,7 +446,8 @@
         ],
         "use_name": "commodity-out",
         "row_ignore_symbol": [
-          "\\I:"
+          "\\I:",
+          "*"
         ],
         "comma-separated-list": true
       },
@@ -459,7 +463,8 @@
         ],
         "use_name": "commodity-out-aux",
         "row_ignore_symbol": [
-          "\\I:"
+          "\\I:",
+          "*"
         ],
         "comma-separated-list": true
       },
