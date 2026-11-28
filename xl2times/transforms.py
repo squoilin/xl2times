@@ -4211,9 +4211,11 @@ def apply_final_fixup(
     # Veda writes no VDA_FLOP of 1 for the primary output: it is the activity itself
     df = df.reset_index(drop=True)
     pcg = model.processes[["region", "process", "primarycg"]].drop_duplicates()
-    flop = df[(df["attribute"] == "VDA_FLOP") & (df["value"] == 1)][["region", "process", "cg"]]
+    one = pd.to_numeric(df["value"], errors="coerce") == 1
+    flop = df[(df["attribute"] == "VDA_FLOP") & one][["region", "process", "cg"]]
     flop = flop.reset_index().merge(pcg, on=["region", "process"])
-    df = df.drop(index=flop.loc[flop["cg"] == flop["primarycg"], "index"])
+    same = flop["cg"].astype(str).str.upper() == flop["primarycg"].astype(str).str.upper()
+    df = df.drop(index=flop.loc[same, "index"])
 
     tables[Tag.fi_t] = df.reset_index(drop=True)
 

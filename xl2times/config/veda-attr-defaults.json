@@ -606,6 +606,7 @@
   },
   "FLO_BND": {
     "defaults": {
+      "cg": ["other_indexes", "commodity", "commodity-in", "commodity-out", "commodity-in-aux", "commodity-out-aux"],
       "limtype": "UP",
       "tslvl": "ANNUAL"
     }
@@ -849,6 +850,7 @@
   },
   "NCAP_AFAC": {
     "defaults": {
+      "cg": ["other_indexes", "commodity", "commodity-in", "commodity-out", "commodity-in-aux", "commodity-out-aux"],
       "limtype": "UP"
     }
   },
@@ -867,6 +869,7 @@
   },
   "NCAP_AFCS": {
     "defaults": {
+      "cg": ["other_indexes", "commodity", "commodity-in", "commodity-out", "commodity-in-aux", "commodity-out-aux"],
       "tslvl": "ANNUAL"
     }
   },
