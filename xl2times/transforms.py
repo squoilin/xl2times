@@ -416,6 +416,12 @@ def merge_tables(
 
         match key:
             case Tag.fi_process:
+                # Veda's spellings of the TIMES process sets: .PRE. and .DMD. (dotted, as in JRC-EU-TIMES), and the
+                # storage kinds STGTSS / STGIPS, which are storage processes (STG) for TIMES
+                df["sets"] = (
+                    df["sets"].astype("string").str.strip().str.strip(".")
+                    .replace({"STGTSS": "STG", "STGIPS": "STG", "stgtss": "STG", "stgips": "STG"})
+                )
                 # TODO: Find a better place for this (both info and processing)
                 times_prc_sets = set(config.times_sets["PRC_GRP"])
                 # Index of rows with TIMES process sets
@@ -849,7 +855,7 @@ def fill_in_column_defaults(
         brm = brm.assign(bookname=brm["bookname"].ffill())
     for _, row in brm.iterrows():
         if row["region"] in model.internal_regions:
-            vt_regions[row["bookname"]].append(row["region"])
+            vt_regions[str(row["bookname"]).upper()].append(row["region"])
 
     def fill_in_column_defaults_table(table: EmbeddedXlTable):
         df, tag, filename = (table.dataframe, table.tag, table.filename)
@@ -882,11 +888,11 @@ def fill_in_column_defaults(
                     else None
                 )
                 if matches is not None:
-                    book = matches.group(1)
+                    book = matches.group(1).upper()            # the map's book names are upper-cased by now
                     if book in vt_regions:
                         df.loc[isna, [colname]] = ",".join(vt_regions[book])
                     else:
-                        logger.warning(f"book name {book} not in BookRegions_Map")
+                        logger.warning(f"book name {book} not in BookRegions_Map (it has {sorted(vt_regions)})")
                 else:
                     df.loc[isna, [colname]] = ",".join(model.internal_regions)
         return replace(table, dataframe=df)
