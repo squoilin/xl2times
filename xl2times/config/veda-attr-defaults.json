@@ -624,6 +624,7 @@
   },
   "FLO_CUM": {
     "defaults": {
+      "year2": "EOH",
       "limtype": "UP"
     }
   },

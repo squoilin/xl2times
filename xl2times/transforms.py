@@ -19,7 +19,14 @@ from pandas.core.frame import DataFrame
 from tqdm import tqdm
 
 from . import utils
-from .datatypes import Config, DataModule, EmbeddedXlTable, Tag, TimesModel
+from .datatypes import (
+    ATTRIBUTE_SETS,
+    Config,
+    DataModule,
+    EmbeddedXlTable,
+    Tag,
+    TimesModel,
+)
 from .utils import max_workers
 
 csets_ordered_for_pcg = ["DEM", "MAT", "NRG", "ENV", "FIN"]
@@ -4050,9 +4057,26 @@ def apply_final_fixup(
         _populate_defaults(Tag.fi_t, df, col, config, "original_attr")
     _populate_calculated_defaults(df, model)
 
-    # Veda's CUM with no first year given (here the default start year) runs from BOH to EOH
+    # Veda's END (last year of new capacity) is PRC_NOFF from the year after to EOH
+    i = df["original_attr"].astype(str).str.upper() == "END"
+    if i.any():
+        df.loc[i, "year"] = pd.to_numeric(df.loc[i, "value"], errors="coerce") + 1
+        df.loc[i, "year2"] = 9999
+        df = df[~(i & df["year"].isna())]
+    # Sets given as attributes: a zero value turns the record off
+    off = df["attribute"].isin(ATTRIBUTE_SETS) & (pd.to_numeric(df["value"], errors="coerce") == 0)
+    df = df[~off]
+    # A year range "BOH-EOH" (kept as 0-9999 so far) is written with TIMES's labels BOH and EOH
+    ranged = df["year2"].notna()
+    if ranged.any():
+        df["year"] = df["year"].astype(object)
+        df["year2"] = df["year2"].astype(object)
+        df.loc[ranged & (pd.to_numeric(df["year"], errors="coerce") == 0), "year"] = "BOH"
+        df.loc[pd.to_numeric(df["year2"], errors="coerce") == 9999, "year2"] = "EOH"
+
+    # Veda's cumulative bounds with no first year given (here the default start year) run from BOH to EOH
     i = (
-        (df["original_attr"].astype(str).str.upper() == "CUM")
+        df["original_attr"].astype(str).str.upper().isin({"CUM", "ACT_CUM", "FLO_CUM"})
         & (df["year2"] == "EOH")
         & (pd.to_numeric(df["year"], errors="coerce") == model.start_year)
     )

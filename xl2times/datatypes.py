@@ -327,6 +327,10 @@ class TimesModel:
         return veda_cgs
 
 
+# multi-dimensional sets that the workbooks give as attributes (rows of FI_T or TFM tables)
+ATTRIBUTE_SETS = {"PRC_AOFF", "PRC_FOFF", "PRC_NOFF"}
+
+
 class Config:
     """Encapsulates all configuration options for a run of the tool, including the
     mapping betwen excel tables and output tables, categories of tables, etc.
@@ -450,7 +454,7 @@ class Config:
         attributes = {
             item["name"].upper()
             for item in table_info
-            if item["gams-cat"] == "parameter"
+            if item["gams-cat"] == "parameter" or item["name"] in ATTRIBUTE_SETS
         }
 
         # Determine the attributes by type
@@ -514,6 +518,19 @@ class Config:
             for x in table_info
             if x["gams-cat"] == "parameter"
             and "type" not in x  # TODO Generalise derived parameters?
+        ]
+        # Sets given as attributes in the workbooks (PRC_FOFF, END as PRC_NOFF...): written as sets
+        param_mappings += [
+            TimesXlMap(
+                times_name=x["name"],
+                times_cols=x["indexes"],
+                xl_name="Attributes",
+                xl_cols=x["mapping"],
+                col_map=dict(zip(x["indexes"], x["mapping"])),
+                filter_rows={"attribute": x["name"]},
+            )
+            for x in table_info
+            if x["name"] in ATTRIBUTE_SETS
         ]
 
         return dd_table_order, attributes, attr_by_type, attr_by_index, param_mappings
