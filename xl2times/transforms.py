@@ -347,6 +347,8 @@ def normalize_tags_columns(
         df = table.dataframe
         # Strip leading and trailing whitespaces from column names
         df.columns = df.columns.str.strip()
+        # A cell holding only spaces is empty, as in Veda (" " would otherwise win over the value below it)
+        df = df.map(lambda x: pd.NA if isinstance(x, str) and not x.strip() else x)
 
         col_name_map = {x: x.lower() for x in df.columns}
         df = df.rename(columns=col_name_map)
@@ -1624,6 +1626,20 @@ def fill_in_missing_pcgs(
     )
 
     model.processes = df
+
+    # Veda writes ACT_EFF 0 for the auxiliary flows (Comm-IN-A, Comm-OUT-A), which keeps them out of the
+    # efficiency (e.g. the ambient heat of heat pumps); placed first, so that data given for them wins
+    aux = model.topology[model.topology["io"].isin(["IN-A", "OUT-A"])]
+    aux = aux.drop(columns=["io"]).drop_duplicates(subset=["region", "process", "commodity"])
+    if not aux.empty and Tag.fi_t in tables:
+        fi_t = tables[Tag.fi_t]
+        rows = aux.assign(
+            attribute="ACT_EFF",
+            year=model.start_year,
+            timeslice="ANNUAL",
+            value=0.0,
+        ).reindex(columns=fi_t.columns)
+        tables[Tag.fi_t] = pd.concat([rows, fi_t], ignore_index=True)
 
     # Remove indication of auxillary flows from model topology
     mapping = {"IN-A": "IN", "OUT-A": "OUT"}
@@ -2943,11 +2959,16 @@ def _process_query(
         row.get("region"),
         row.get("year"),
         row.get("limtype"),
-        row.get("val_cond"),
+        None,
         source_module,
         # a TimeSlice in a TFM_UPD/TFM_MIG row selects the records of that timeslice (as in Veda)
         row.get("timeslice"),
     )
+    # Val_Cond: the records whose current value meets the condition ("=2006", "<2010", ">0.001"...)
+    condition = _value_condition(row.get("val_cond"))
+    if condition is not None and not rows_to_update.empty:
+        current = pd.to_numeric(table.loc[rows_to_update, "value"], errors="coerce")
+        rows_to_update = rows_to_update[condition(current).fillna(False).to_numpy(dtype=bool)]
     if os.environ.get("XL2TIMES_DEBUG_ATTR", "").upper() == str(row["attribute"]).upper():
         logger.warning(
             f"{tag.value} {row['attribute']} region={row.get('region')} year={row.get('year')}"
@@ -3065,16 +3086,50 @@ def _generate_new_records(
     return new_tables
 
 
-def _condition_value(cond) -> float | None:
-    """The value of an equality condition of Val_Cond ("=2006" or 2006); None for other conditions."""
-    text = str(cond).strip()
-    if text.startswith("="):
-        text = text[1:].strip()
-    try:
-        return float(text)
-    except ValueError:
-        logger.warning(f"Val_Cond {cond!r} not supported, row skipped")
+def _filter_by_attribute_values(df: DataFrame, i, fi_t: DataFrame) -> None:
+    """Restrict the processes (or else commodities) of row i to those with a record of its Attrib_Cond
+    attribute, in its region, whose value meets its Val_Cond."""
+    names = _times_attribute_names()
+    attr = str(df.at[i, "attrib_cond"]).strip().upper()
+    attr = names.get(attr, attr)
+    condition = _value_condition(df.at[i, "val_cond"])
+    records = fi_t[fi_t["attribute"].astype(str).str.upper() == attr]
+    if "region" in df.columns and pd.notna(df.at[i, "region"]):
+        records = records[records["region"] == df.at[i, "region"]]
+    values = pd.to_numeric(records["value"], errors="coerce")
+    records = records[condition(values).fillna(False).to_numpy(dtype=bool)]
+    for col in ("process", "commodity"):
+        items = df.at[i, col] if col in df.columns else None
+        if isinstance(items, list):
+            have = set(records[col].dropna().astype(str).str.upper())
+            df.at[i, col] = [x for x in items if str(x).upper() in have]
+            return
+
+
+_comparisons = {
+    "<=": lambda s, x: s <= x,
+    ">=": lambda s, x: s >= x,
+    "<>": lambda s, x: s != x,
+    "=": lambda s, x: s == x,
+    "<": lambda s, x: s < x,
+    ">": lambda s, x: s > x,
+}
+
+
+def _value_condition(cond):
+    """Veda's Val_Cond as a test on a series of values: "=2006" (or 2006), "<2010", ">=0.5", "<>0"...
+    None when there is no condition."""
+    if cond is None or isinstance(cond, list) or pd.isna(cond):
         return None
+    text = str(cond).strip()
+    op = next((o for o in _comparisons if text.startswith(o)), "=")
+    number = text[len(op) :].strip() if text.startswith(op) else text
+    try:
+        x = float(number)
+    except ValueError:
+        logger.warning(f"Val_Cond {cond!r} not supported, no record selected")
+        return lambda s: pd.Series(False, index=s.index)
+    return lambda s: _comparisons[op](s, x)
 
 
 _commodity_columns = [
@@ -3181,13 +3236,20 @@ def apply_transform_tables(
             table = tables[Tag.fi_t]
             index = tables[Tag.tfm_ins]["module_name"] == data_module
             inserts = tables[Tag.tfm_ins][index]
+            if "val_cond" in inserts.columns and "attrib_cond" in inserts.columns:
+                # Attrib_Cond with Val_Cond: insert for the items whose values of that attribute meet the
+                # condition (e.g. COM_TAXNET on the demands with COM_PROJ > 0.001)
+                both = inserts["val_cond"].notna() & inserts["attrib_cond"].notna()
+                if both.any():
+                    inserts = inserts.copy()
+                    for i in inserts.index[both]:
+                        _filter_by_attribute_values(inserts, i, table)
+                    inserts.loc[both, "val_cond"] = pd.NA
             if "val_cond" in inserts.columns and inserts["val_cond"].notna().any():
                 # Val_Cond (e.g. "=2006"): the value replaces the records that have that value, as an update
-                conditional = inserts[inserts["val_cond"].notna()]
+                # (the year filled in by default is no condition: the records of any year)
+                conditional = inserts[inserts["val_cond"].notna()].assign(year=pd.NA)
                 inserts = inserts[inserts["val_cond"].isna()]
-                conditional = conditional.assign(
-                    val_cond=conditional["val_cond"].map(_condition_value)
-                ).dropna(subset=["val_cond"])
                 new_tables = _generate_new_records(
                     _with_effective_commodity(config, table, model.start_year),
                     conditional,
@@ -3931,6 +3993,16 @@ def apply_final_fixup(
     for col in ["other_indexes", "cg"]:
         _populate_defaults(Tag.fi_t, df, col, config, "original_attr")
     _populate_calculated_defaults(df, model)
+
+    # Veda's CUM with no first year given (here the default start year) runs from BOH to EOH
+    i = (
+        (df["original_attr"].astype(str).str.upper() == "CUM")
+        & (df["year2"] == "EOH")
+        & (pd.to_numeric(df["year"], errors="coerce") == model.start_year)
+    )
+    if i.any():
+        df["year"] = df["year"].astype(object)
+        df.loc[i, "year"] = "BOH"
 
     # Fill other_indexes for COST
     cost_mapping = {"MIN": "IMP", "EXP": "EXP", "IMP": "IMP"}

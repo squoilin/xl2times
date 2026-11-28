@@ -695,6 +695,7 @@
         "commodity-in-aux",
         "commodity-out-aux"
       ],
+      "cg": ["other_indexes", "veda_cg"],
       "limtype": "FX",
       "tslvl": "ANNUAL"
     }
@@ -726,6 +727,18 @@
   },
   "FOMM": {
     "times-attribute": "NCAP_FOMM"
+  },
+  "EFFX": {
+    "defaults": {
+      "other_indexes": ["ACT"]
+    },
+    "times-attribute": "FLO_FUNCX"
+  },
+  "NCAP_EFFX": {
+    "defaults": {
+      "other_indexes": ["ACT"]
+    },
+    "times-attribute": "FLO_FUNCX"
   },
   "FOMX": {
     "times-attribute": "NCAP_FOMX"
