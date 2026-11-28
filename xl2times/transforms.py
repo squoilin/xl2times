@@ -3684,7 +3684,19 @@ def verify_uc_topology(
         return tables
 
     df = tables[Tag.uc_t]
-    topology = pd.concat([model.topology, model.implied_topology], ignore_index=True)
+    # trade processes' flows: an export takes its commodity in the origin region, an import gives it in the
+    # destination region (UC_IRE terms on the links)
+    trade = model.trade
+    trade_topology = pd.concat(
+        [
+            pd.DataFrame({"region": trade["origin"], "process": trade["process"], "commodity": trade["in"], "io": "IN"}),
+            pd.DataFrame({"region": trade["destination"], "process": trade["process"], "commodity": trade["out"], "io": "OUT"}),
+        ],
+        ignore_index=True,
+    )
+    topology = pd.concat(
+        [model.topology, model.implied_topology, trade_topology], ignore_index=True
+    )
     result = []
     items_in_region = {
         "process": model.processes.groupby(["region"], as_index=False).agg(
