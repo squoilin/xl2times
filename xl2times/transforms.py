@@ -1785,7 +1785,20 @@ def create_model_topology(
     def process(fit_table):
         df = fit_table.dataframe
         cols = [col for col in columns.intersection(df.columns)]
-        top_info.append(df[cols])
+        # Base-year templates: a row's flows belong to the topology of the regions where the row has a value
+        # (as in Veda); a row with no value in any region (a pure declaration) holds in every region
+        if {"value", "region", "module_type"}.issubset(df.columns) and (df["module_type"] == "base").all():
+            # (a row: its process and flows, whatever the attribute: EFF and SHARE-I columns of one row)
+            key = [
+                df[c].astype(str)
+                for c in ["process", *sorted(columns.intersection(df.columns))]
+                if c in df.columns and c not in {"region", *dm_cols}
+            ]
+            has_value = df["value"].notna()
+            any_value = has_value.groupby(key).transform("any") if key else has_value
+            top_info.append(df.loc[has_value | ~any_value, cols])
+        else:
+            top_info.append(df[cols])
         # Rows giving INPUT/OUTPUT of a commodity named in CommName (Attribute column layout, as in the
         # base-year templates) make that commodity an input/output of the process, as in Veda
         if {"attribute", "commodity"}.issubset(df.columns):
@@ -1793,6 +1806,8 @@ def create_model_topology(
             keep = [c for c in ["region", "process", *dm_cols] if c in df.columns]
             for veda_attr, io_col in (("INPUT", "commodity-in"), ("OUTPUT", "commodity-out")):
                 rows = df[(attr == veda_attr) & df["commodity"].notna()]
+                if "value" in rows.columns:
+                    rows = rows[rows["value"].notna()]
                 if not rows.empty:
                     top_info.append(rows[keep].assign(**{io_col: rows["commodity"]}))
         # Rows with missing values in fi_t tables can now safely be dropped.
