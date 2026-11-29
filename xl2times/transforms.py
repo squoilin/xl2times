@@ -1346,13 +1346,20 @@ def include_cgs_in_topology(
         for col in ("other_indexes", "commodity"):
             if col in fit.columns:
                 on_group = on_group.fillna(fit[col].where(fit[col].isin(default_pcg_suffixes)))
+        # only in the regions where the ACTFLO has a value (a row without a region: every region)
         i = fit["attribute"].astype(str).str.upper().isin({"ACTFLO", "PRC_ACTFLO"}) & on_group.notna()
-        group = on_group[i].groupby(fit.loc[i, "process"]).last()
-        j = fip["primarycg"].isna() & fip["process"].isin(group.index)
-        fip.loc[j, "primarycg"] = fip.loc[j, "process"].map(group)
-        prc = model.processes
-        j = prc["primarycg"].isna() & prc["process"].isin(group.index)
-        prc.loc[j, "primarycg"] = prc.loc[j, "process"].map(group)
+        if "value" in fit.columns:
+            i = i & fit["value"].notna()
+        rows = pd.DataFrame({"process": fit.loc[i, "process"], "group": on_group[i]})
+        rows["region"] = fit.loc[i, "region"] if "region" in fit.columns else pd.NA
+        everywhere = rows[rows["region"].isna()].groupby("process")["group"].last()
+        regional = rows[rows["region"].notna()].groupby(["region", "process"])["group"].last()
+        for df in (fip, model.processes):
+            key = pd.MultiIndex.from_arrays([df["region"], df["process"]])
+            group = pd.Series(regional.reindex(key).to_numpy(), index=df.index)
+            group = group.fillna(df["process"].map(everywhere))
+            j = df["primarycg"].isna() & group.notna()
+            df.loc[j, "primarycg"] = group[j]
     # Veda determines default PCG based on predetermined order and presence of OUT/IN commodity
     columns = ["region", "process", "primarycg"]
     i = tables[Tag.fi_process]["primarycg"].isin(default_pcg_suffixes)
