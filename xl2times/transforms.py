@@ -2454,18 +2454,31 @@ def get_matching_items(
 ) -> list[str] | None:
     """Return a list of items that match conditions in the given row."""
     matching_items = None
+    excluded = set()
     for col, key in item_map.items():
         if col in row.index and pd.notna(row[col]):
             item_set = topology[key]
-            pattern = row[col].upper()
+            pattern = utils.remove_whitespace(row[col].upper())
+            if not utils.remove_negative_patterns(pattern):
+                # only exclusions: every item but those they match, whether or not it has such a flow (as Veda:
+                # "-BIOETHA" in Pset_CO keeps the export processes, which have no output)
+                excluded |= set(
+                    item_set.filter(
+                        regex=utils.create_negative_regexp(pattern), axis="index"
+                    ).iloc[:, 0]
+                )
+                continue
             filtered = filter_by_pattern(item_set, pattern)
             matching_items = (
                 matching_items.intersection(filtered)
                 if matching_items is not None
                 else filtered
             )
+    if matching_items is None and excluded:
+        by_name = next(k for k in item_map.values() if k.endswith("_by_name"))
+        matching_items = set(topology[by_name].iloc[:, 0])
 
-    return list(matching_items) if matching_items is not None else None
+    return list(matching_items - excluded) if matching_items is not None else None
 
 
 def df_indexed_by_col(df: DataFrame, col: str) -> DataFrame:
