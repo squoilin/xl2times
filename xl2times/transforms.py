@@ -1324,6 +1324,8 @@ def prepare_for_querying(
             if "year" in df.columns:
                 df["year"] = pd.to_numeric(df["year"], errors="coerce")
             # Populate commodity and other_indexes based on defaults
+            if "original_attr" in df.columns:
+                df = _ceff_on_default_groups(df)
             for col in ("commodity", "other_indexes", "cg"):
                 _populate_defaults(Tag(tag), df, col, config, "original_attr")
 
@@ -4272,7 +4274,6 @@ def apply_final_fixup(
         ignore_index=True
     )
     df = tables[Tag.fi_t]
-    df = _ceff_on_default_groups(df)
     for col in ["other_indexes", "cg"]:
         _populate_defaults(Tag.fi_t, df, col, config, "original_attr")
     _populate_calculated_defaults(df, model)
