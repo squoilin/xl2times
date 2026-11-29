@@ -205,3 +205,45 @@ class TestTransforms:
 if __name__ == "__main__":
     # TestTransforms().test_default_pcg_vectorised()
     TestTransforms().test_uc_wildcards()
+
+
+def test_attrib_cond_sees_the_whole_case_per_region_and_module():
+    """Attrib_Cond keeps the processes that have (or, "-ATTR", lack) records of the attribute in the row's region.
+    The JRC_BAU regeneration was infeasible when only the data tables counted (NO's RCAP_BND of a later scenario
+    was missed), and lost 150 PRC_CAPACT values when BY_Trans's "E*" counted for SubRES plants (EUWINONL01)."""
+    nan = float("nan")
+    processes = DataFrame(
+        [("BASE", "base", "P1"), ("BASE", "base", "P2"), ("11_TECHS_POWER", "subres", "W1")],
+        columns=["module_name", "module_type", "process"],
+    )
+    fi_t = DataFrame([("STOCK", "P1", "AT")], columns=["attribute", "process", "region"])
+    by_trans = DataFrame(
+        [("CAP2ACT", ["P1", "W1"], nan, "BASE", "base", nan)],
+        columns=["attribute", "process", "region", "module_name", "module_type", "attrib_cond"],
+    )
+    scenarios = DataFrame(
+        [
+            ("RCAP_BND", ["P2"], "AT", "KILL", "scen", nan),
+            ("CAP2ACT", ["P2"], nan, "BAU-GENERAL", "scen", "-CAP2ACT"),
+        ],
+        columns=["attribute", "process", "region", "module_name", "module_type", "attrib_cond"],
+    )
+    rows = DataFrame(
+        [
+            ("PRC_CAPACT", ["P1", "P2", "W1"], nan, "-CAP2ACT"),
+            ("CAP_BND", ["P1", "P2"], "AT", "RCAP_BND"),
+            ("CAP_BND", ["P1", "P2"], "BE", "RCAP_BND"),
+            ("NCAP_COST", ["P1", "P2"], "AT", "-PRC_RESID"),
+            ("NCAP_COST", ["P1", "P2"], "BE", "-PRC_RESID"),
+        ],
+        columns=["attribute", "process", "region", "attrib_cond"],
+    )
+    out = transforms._apply_attrib_cond(rows, fi_t, [by_trans, scenarios], processes)
+    # BY_Trans reaches its own module's P1, not the SubRES plant W1; a conditional insert is no record
+    assert out.at[0, "process"] == ["P2", "W1"]
+    # a later scenario's record counts, in its region only
+    assert out.at[1, "process"] == ["P2"]
+    assert out.at[2, "process"] == []
+    # aliases are TIMES attributes (STOCK is PRC_RESID), per region
+    assert out.at[3, "process"] == ["P2"]
+    assert out.at[4, "process"] == ["P1", "P2"]

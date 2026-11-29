@@ -2699,7 +2699,10 @@ def process_wildcards(
                         explode=False,
                     )
 
-            df = _apply_attrib_cond(df, tables.get(Tag.fi_t))
+            inserts = df if tag == Tag.tfm_ins else tables.get(Tag.tfm_ins)
+            df = _apply_attrib_cond(
+                df, tables.get(Tag.fi_t), [tables.get(Tag.tfm_dins), inserts], model.processes
+            )
             tables[tag] = df
 
             # TODO: Should the tool alert about the following?
@@ -2719,28 +2722,58 @@ def _times_attribute_names() -> dict[str, str]:
     return {k.upper(): v["times-attribute"].upper() for k, v in info.items() if "times-attribute" in v}
 
 
-def _apply_attrib_cond(df: DataFrame, fi_t: DataFrame | None) -> DataFrame:
-    """Veda's Attrib_Cond: keep the matched processes that have records of the attribute ("-ATTR": that
-    have none), e.g. -PRC_RESID for new technologies only."""
+def _apply_attrib_cond(
+    df: DataFrame,
+    fi_t: DataFrame | None,
+    transforms: list[DataFrame | None] = (),
+    processes: DataFrame | None = None,
+) -> DataFrame:
+    """Veda's Attrib_Cond: keep the matched processes that have records of the attribute in the row's region
+    ("-ATTR": that have none), e.g. -PRC_RESID for new technologies only. The records are those of the whole case:
+    the data tables and the inserts of every scenario (Kill_CoalPhaseOut2030's CAP_BND counts for the retirements
+    of Power_from_JRC-IDEES-2015, which comes before it), as in Veda."""
     if fi_t is None or "attrib_cond" not in df.columns or "process" not in df.columns:
         return df
     rows = df["attrib_cond"].notna() & df["process"].notna()
     if not rows.any():
         return df
     names = _times_attribute_names()
-    fit_attr = fi_t["attribute"].astype(str).str.upper().map(lambda a: names.get(a, a))
+    cols = ["attribute", "process", "region"]
+    records = [fi_t.reindex(columns=cols)]
+    for t in transforms:
+        if t is not None and {"attribute", "process"}.issubset(t.columns):
+            # (conditional rows are not data the conditions see: "-PRC_CAPACT" must not see its own inserts)
+            if "attrib_cond" in t.columns:
+                t = t[t["attrib_cond"].isna()]
+            t = t.reindex(columns=[*cols, "module_type", "module_name"]).explode("process", ignore_index=True)
+            # a base-year or SubRES transformation file only reaches its module's processes (BY_Trans's "E*")
+            if processes is not None and {"module_name", "process"}.issubset(processes.columns):
+                declared = processes[["module_name", "process"]].drop_duplicates()
+                t = t.merge(declared.assign(declared=True), on=["module_name", "process"], how="left")
+                t = t[~t["module_type"].isin({"base", "subres"}) | t["declared"].eq(True)]
+            records.append(t[cols])
+    records = pd.concat(records, ignore_index=True).dropna(subset=["process"])
+    records["attribute"] = records["attribute"].astype(str).str.upper().map(lambda a: names.get(a, a))
+    records["process"] = records["process"].astype(str).str.upper()
     having = {}
     df = df.copy()
     for i in df.index[rows]:
         keep = set(df.at[i, "process"])
+        # in the row's region (records without a region hold in every region)
+        region = df.at[i, "region"] if "region" in df.columns else None
+        region = str(region).upper() if isinstance(region, str) else None
         for cond in str(df.at[i, "attrib_cond"]).split(","):
             cond = cond.strip().upper()
             if not cond:
                 continue
             attr = names.get(cond.lstrip("-"), cond.lstrip("-"))
-            if attr not in having:
-                having[attr] = set(fi_t.loc[fit_attr == attr, "process"].dropna().astype(str).str.upper())
-            keep = keep - having[attr] if cond.startswith("-") else keep & having[attr]
+            if (attr, region) not in having:
+                r = records[records["attribute"] == attr]
+                if region is not None:
+                    r = r[r["region"].isna() | (r["region"].astype(str).str.upper() == region)]
+                having[(attr, region)] = set(r["process"])
+            have = having[(attr, region)]
+            keep = keep - have if cond.startswith("-") else keep & have
         df.at[i, "process"] = sorted(keep)
     return df
 
