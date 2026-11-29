@@ -76,10 +76,24 @@ def apply_composite_tag(table: datatypes.EmbeddedXlTable) -> datatypes.EmbeddedX
             else:
                 df[colname] = val.upper()
     else:
-        # TODO: Resolve the default value (it doesn't have to be an attribute)
-        if "attribute" not in df.columns:
-            df["attribute"] = pd.NA
-        df["attribute"] = df["attribute"].fillna(defaults.upper())
+        # A lone limit type is the limit type (~FI_T: FX); a year after a tilde (~UC_T: UC_COMPRD~2011) fills
+        # only the rows without their own Year; the rest is an attribute (split later on its other tildes)
+        parts = [part.strip().upper() for part in defaults.split("~")]
+        if len(parts) == 1 and parts[0] in {"UP", "LO", "FX", "N"}:
+            if "limtype" not in df.columns:
+                df["limtype"] = pd.NA
+            df["limtype"] = df["limtype"].fillna(parts[0])
+            parts = []
+        years = [p for p in parts[1:] if re.fullmatch(r"\d{4}", p)]
+        if years:
+            if "year" not in df.columns:
+                df["year"] = pd.NA
+            df["year"] = df["year"].fillna(int(years[0]))
+            parts = [p for p in parts if p not in years]
+        if parts:
+            if "attribute" not in df.columns:
+                df["attribute"] = pd.NA
+            df["attribute"] = df["attribute"].fillna("~".join(parts))
     return replace(table, dataframe=df)
 
 

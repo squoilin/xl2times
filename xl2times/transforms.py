@@ -3739,8 +3739,29 @@ def verify_uc_topology(
         ],
         ignore_index=True,
     )
+    # emissions of commodity-based factors (VDA_EMCB: TRACO2N per unit of TRADST): every process consuming the
+    # fuel emits them (the ESR target's -1 x bunkers' TRACO2N term)
+    emitted = pd.DataFrame(columns=["region", "process", "commodity", "io"])
+    fit = tables.get(Tag.fi_t)
+    if fit is not None and {"attribute", "commodity", "other_indexes", "region"}.issubset(fit.columns):
+        emcb = fit.loc[fit["attribute"] == "VDA_EMCB", ["region", "commodity", "other_indexes"]]
+        emcb = emcb.dropna(subset=["commodity", "other_indexes"]).drop_duplicates()
+        everywhere = emcb[emcb["region"].isna()].drop(columns="region").merge(
+            pd.DataFrame({"region": sorted(model.internal_regions)}), how="cross"
+        )
+        emcb = pd.concat([emcb.dropna(subset=["region"]), everywhere], ignore_index=True)
+        consumers = model.topology.loc[
+            model.topology["io"] == "IN", ["region", "process", "commodity"]
+        ].drop_duplicates()
+        emitted = (
+            consumers.merge(emcb, on=["region", "commodity"])
+            .drop(columns="commodity")
+            .rename(columns={"other_indexes": "commodity"})
+            .assign(io="OUT")
+            .drop_duplicates()
+        )
     topology = pd.concat(
-        [model.topology, model.implied_topology, trade_topology], ignore_index=True
+        [model.topology, model.implied_topology, trade_topology, emitted], ignore_index=True
     )
     result = []
     items_in_region = {
