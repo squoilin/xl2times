@@ -2539,6 +2539,18 @@ def generate_topology_dictionary(
         ignore_index=True,
     )
     pros_and_coms = model.topology[["process", "commodity", "io"]]
+    # the trade links' flows (an export's input, an import's output), as in Veda: NetZero's UCE_LimitAll_EE32_5
+    # counts the activity of every process consuming ELCNUC*, the French nuclear export links among them
+    trade = model.trade
+    if not trade.empty and {"process", "in", "out"}.issubset(trade.columns):
+        flows = pd.concat(
+            [
+                trade[["process", "in"]].rename(columns={"in": "commodity"}).assign(io="IN"),
+                trade[["process", "out"]].rename(columns={"out": "commodity"}).assign(io="OUT"),
+            ],
+            ignore_index=True,
+        ).dropna()
+        pros_and_coms = pd.concat([pros_and_coms, flows], ignore_index=True)
     # emission outputs given by a non-zero emission factor (ENV_ACT~ELCSCO2N...) are outputs too, as in Veda
     # (a factor of 0 is no flow: CHPINDCSGAS15's INDSCO2N of 0 does not make it a *SCO2N producer)
     emission_attrs = {"ENV_ACT", "ENVACT", "FLO_EMIS"}
@@ -2728,6 +2740,7 @@ def process_wildcards(
             start_time = time.time()
             df = tables[tag]
 
+            df = _mark_trade_side(df)
             for item_type in ["process", "commodity"]:
                 item_map = item_maps[item_type]
                 if set(df.columns).intersection(set(item_map.keys())):
@@ -2760,6 +2773,48 @@ def _times_attribute_names() -> dict[str, str]:
     with open(path) as f:
         info = json.load(f)
     return {k.upper(): v["times-attribute"].upper() for k, v in info.items() if "times-attribute" in v}
+
+
+def _mark_trade_side(df: DataFrame) -> DataFrame:
+    """Before the wildcards are matched: a row selecting processes by their inputs (Pset_CI) only, or by their
+    outputs (Pset_CO) only, reaches a trade link on that side only (see _keep_trade_side)."""
+    def positive(col):
+        # a pattern of exclusions only ("-BIOEMHV,-BIOETHA") selects every process, flows or not (exports too)
+        if col not in df.columns:
+            return pd.Series(False, index=df.index)
+        return df[col].map(
+            lambda x: isinstance(x, str) and bool(utils.remove_negative_patterns(utils.remove_whitespace(x.upper())))
+        )
+
+    ci, co = positive("pset_ci"), positive("pset_co")
+    if not (ci ^ co).any():
+        return df
+    df = df.copy()
+    df["trade_side"] = None
+    df.loc[ci & ~co, "trade_side"] = "IN"
+    df.loc[co & ~ci, "trade_side"] = "OUT"
+    return df
+
+
+def _keep_trade_side(df: DataFrame, trade: DataFrame) -> DataFrame:
+    """Once rows are by region and process: a trade link matched by its input is kept in its export region, by its
+    output in its import region, as Veda matches the regional topology (ZIETASSUMPTIONS' START 2100 of the processes
+    consuming ELCNUC* is for TU_ELCNUC_FR_BE_01 in France, not in Belgium)."""
+    if "trade_side" not in df.columns:
+        return df
+    side = df["trade_side"]
+    df = df.drop(columns="trade_side")
+    if trade.empty or not {"origin", "destination", "process"}.issubset(trade.columns) or "region" not in df.columns:
+        return df
+    links = set(trade["process"])
+    origins = set(zip(trade["origin"], trade["process"]))
+    destinations = set(zip(trade["destination"], trade["process"]))
+    key = list(zip(df["region"], df["process"]))
+    is_link = df["process"].isin(links)
+    wrong_in = (side == "IN") & is_link & ~pd.Series([k in origins for k in key], index=df.index)
+    wrong_out = (side == "OUT") & is_link & ~pd.Series([k in destinations for k in key], index=df.index)
+    # (a fresh index: the callers align masks built before a merge with the merged table)
+    return df[~(wrong_in | wrong_out)].reset_index(drop=True)
 
 
 def _apply_attrib_cond(
@@ -3437,7 +3492,7 @@ def apply_transform_tables(
         ):
             table = tables[Tag.fi_t]
             index = tables[Tag.tfm_dins]["module_name"] == data_module
-            updates = tables[Tag.tfm_dins][index].filter(table.columns, axis=1)
+            updates = tables[Tag.tfm_dins][index].filter([*table.columns, "trade_side"], axis=1)
             generated_records.append(updates)
         if (
             Tag.tfm_ins in tables
@@ -3468,7 +3523,7 @@ def apply_transform_tables(
                 )
                 if new_tables:
                     generated_records.append(pd.concat(new_tables, ignore_index=True))
-            updates = inserts.filter([*table.columns, "top_check"], axis=1)
+            updates = inserts.filter([*table.columns, "top_check", "trade_side"], axis=1)
             generated_records.append(updates)
 
         if (
@@ -3562,6 +3617,8 @@ def apply_transform_tables(
             # Explode process and commodity columns and remove invalid rows
             for obj in {"process", "commodity"}.intersection(module_data.columns):
                 module_data = module_data.explode(obj, ignore_index=True)
+                if obj == "process":
+                    module_data = _keep_trade_side(module_data, model.trade)
                 # Index of rows with relevant attributes
                 i = module_data["attribute"].isin(attr_with_obj[obj])
                 # Create an index to control which rows to drop
@@ -3590,6 +3647,7 @@ def apply_transform_tables(
                 drop = drop | (i & (module_data["_merge"] == "left_only"))
                 module_data = module_data[~drop].drop(columns="_merge")
 
+            module_data = module_data.drop(columns="trade_side", errors="ignore")
             module_data = _apply_top_check(config, module_data, model.topology)
             if not module_data.empty:
                 tables[Tag.fi_t] = pd.concat(
@@ -3878,6 +3936,8 @@ def verify_uc_topology(
     # Explode process/commodity columns and remove any row with invalid region/process or region/commodity combination.
     for col in {"process", "commodity"}.intersection(df.columns):
         df = df.explode(col, ignore_index=True)
+        if col == "process":
+            df = _keep_trade_side(df, model.trade)
         df = _remove_invalid_rows(
             df,
             items_in_region[col],

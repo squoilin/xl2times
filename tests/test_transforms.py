@@ -429,6 +429,26 @@ def test_wildcards_see_emission_outputs_as_veda():
     assert sorted(transforms.get_matching_items(row, dictionary, process_map)) == ["EUCCGASCCSPOS20"]
 
 
+
+def test_wildcards_see_trade_link_flows():
+    """Pset_CI ELCNUC* matches the nuclear export links (TU_ELCNUC_FR_BE_01 takes ELCNUC in France), as in Veda:
+    NetZero's UCE_LimitAll_EE32_5 lost their 28 UC_ACT terms when the links had no flows for the wildcards."""
+    model = TimesModel(
+        processes=DataFrame([("TU_ELCNUC_FR_BE_01", "link", "IRE"), ("ENFR_X", "plant", "ELE")],
+                            columns=["process", "description", "sets"]),
+        commodities=DataFrame([("ELCNUC", "NRG", "nuclear electricity")], columns=["commodity", "csets", "description"]),
+        topology=DataFrame([("ENFR_X", "ELCNUC", "OUT")], columns=["process", "commodity", "io"]),
+        trade=DataFrame([("FR", "ELCNUC", "BE", "ELCNUC", "TU_ELCNUC_FR_BE_01")],
+                        columns=["origin", "in", "destination", "out", "process"]),
+        custom_psets=DataFrame(columns=["process", "sets"]),
+        user_psets=DataFrame(columns=["process", "sets"]),
+        user_csets=DataFrame(columns=["commodity", "csets"]),
+    )
+    dictionary = transforms.generate_topology_dictionary({}, model)
+    row = pd.Series({"pset_ci": "ELCNUC*"})
+    assert transforms.get_matching_items(row, dictionary, process_map) == ["TU_ELCNUC_FR_BE_01"]
+
+
 def test_ceff_update_leaves_eff_records():
     """Scen_UC_RSD-COM's COP_HP updates the CEFF of "R_ES-SH*ELC*" ground heat pumps by regional factors; Veda
     leaves the base-year heat pumps' EFF (an activity efficiency of 3) alone, as an EFF update leaves CEFF ones."""
@@ -492,3 +512,26 @@ def test_base_year_conditions_see_no_scenario():
     )
     out = transforms._apply_attrib_cond(rows, fi_t, [prices])
     assert out.at[0, "process"] == ["MINOILRSV2"] and out.at[1, "process"] == []
+
+
+def test_trade_links_matched_on_their_side():
+    """A row selecting processes by their input (ZIETASSUMPTIONS' START of the ELCNUC* consumers, NetZero's
+    UCE_LimitAll_EE32_5) reaches the nuclear export link in France, where it takes ELCNUC, not in Belgium."""
+    rows = DataFrame([("START", "ELCNUC*", float("nan"), ["TU_ELCNUC_FR_BE_01", "ENBE_X"])],
+                     columns=["attribute", "pset_ci", "pset_co", "process"])
+    rows = transforms._mark_trade_side(rows)
+    assert rows.at[0, "trade_side"] == "IN"
+    # exclusions only select every process, the exports among them (UCE_LimitAll_EE32_5's EXPBIO*): no side
+    excl = DataFrame([("UC_ACT", float("nan"), "-BIOEMHV,-BIOETHA")], columns=["attribute", "pset_ci", "pset_co"])
+    assert "trade_side" not in transforms._mark_trade_side(excl).columns
+    by_region = DataFrame(
+        [("FR", "TU_ELCNUC_FR_BE_01", "IN"), ("BE", "TU_ELCNUC_FR_BE_01", "IN"), ("BE", "ENBE_X", "IN")],
+        columns=["region", "process", "trade_side"],
+    )
+    trade = DataFrame([("FR", "ELCNUC", "BE", "ELCNUC", "TU_ELCNUC_FR_BE_01")],
+                      columns=["origin", "in", "destination", "out", "process"])
+    out = transforms._keep_trade_side(by_region, trade)
+    assert list(zip(out["region"], out["process"])) == [("FR", "TU_ELCNUC_FR_BE_01"), ("BE", "ENBE_X")]
+    assert "trade_side" not in out.columns
+    # a fresh index (apply_transform_tables aligns its masks with a merged table: gaps kept invalid rows)
+    assert list(out.index) == [0, 1]
