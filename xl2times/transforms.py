@@ -2731,7 +2731,10 @@ def _apply_attrib_cond(
     """Veda's Attrib_Cond: keep the matched processes that have records of the attribute in the row's region
     ("-ATTR": that have none), e.g. -PRC_RESID for new technologies only. The records are those of the whole case:
     the data tables and the inserts of every scenario (Kill_CoalPhaseOut2030's CAP_BND counts for the retirements
-    of Power_from_JRC-IDEES-2015, which comes before it), as in Veda."""
+    of Power_from_JRC-IDEES-2015, which comes before it), as in Veda. A condition on the attribute the row itself
+    sets does not see its own workbook's inserts of it (SubRes_00_Nuc-EU_Trans's NCAP_COST of 2020-2050 do not stop
+    its "-NCAP_COST" row of 2010); one on another attribute does (Power_from_JRC-IDEES-2015's retirements follow
+    its own CAP_BND)."""
     if fi_t is None or "attrib_cond" not in df.columns or "process" not in df.columns:
         return df
     rows = df["attrib_cond"].notna() & df["process"].notna()
@@ -2739,19 +2742,20 @@ def _apply_attrib_cond(
         return df
     names = _times_attribute_names()
     cols = ["attribute", "process", "region"]
-    records = [fi_t.reindex(columns=cols)]
+    records = [fi_t.reindex(columns=cols).assign(source_filename=pd.NA)]
     for t in transforms:
         if t is not None and {"attribute", "process"}.issubset(t.columns):
             # (conditional rows are not data the conditions see: "-PRC_CAPACT" must not see its own inserts)
             if "attrib_cond" in t.columns:
                 t = t[t["attrib_cond"].isna()]
-            t = t.reindex(columns=[*cols, "module_type", "module_name"]).explode("process", ignore_index=True)
+            t = t.reindex(columns=[*cols, "module_type", "module_name", "source_filename"])
+            t = t.explode("process", ignore_index=True)
             # a base-year or SubRES transformation file only reaches its module's processes (BY_Trans's "E*")
             if processes is not None and {"module_name", "process"}.issubset(processes.columns):
                 declared = processes[["module_name", "process"]].drop_duplicates()
                 t = t.merge(declared.assign(declared=True), on=["module_name", "process"], how="left")
                 t = t[~t["module_type"].isin({"base", "subres"}) | t["declared"].eq(True)]
-            records.append(t[cols])
+            records.append(t[[*cols, "source_filename"]])
     records = pd.concat(records, ignore_index=True).dropna(subset=["process"])
     records["attribute"] = records["attribute"].astype(str).str.upper().map(lambda a: names.get(a, a))
     records["process"] = records["process"].astype(str).str.upper()
@@ -2762,17 +2766,22 @@ def _apply_attrib_cond(
         # in the row's region (records without a region hold in every region)
         region = df.at[i, "region"] if "region" in df.columns else None
         region = str(region).upper() if isinstance(region, str) else None
+        source = df.at[i, "source_filename"] if "source_filename" in df.columns else None
+        target = names.get(str(df.at[i, "attribute"]).upper(), str(df.at[i, "attribute"]).upper())
         for cond in str(df.at[i, "attrib_cond"]).split(","):
             cond = cond.strip().upper()
             if not cond:
                 continue
             attr = names.get(cond.lstrip("-"), cond.lstrip("-"))
-            if (attr, region) not in having:
+            own = source if isinstance(source, str) and attr == target else None
+            if (attr, region, own) not in having:
                 r = records[records["attribute"] == attr]
                 if region is not None:
                     r = r[r["region"].isna() | (r["region"].astype(str).str.upper() == region)]
-                having[(attr, region)] = set(r["process"])
-            have = having[(attr, region)]
+                if own is not None:
+                    r = r[r["source_filename"].ne(own).fillna(True).astype(bool)]
+                having[(attr, region, own)] = set(r["process"])
+            have = having[(attr, region, own)]
             keep = keep - have if cond.startswith("-") else keep & have
         df.at[i, "process"] = sorted(keep)
     return df
@@ -3229,8 +3238,11 @@ def _generate_new_records(
 
 
 def _filter_by_attribute_values(df: DataFrame, i, fi_t: DataFrame) -> None:
-    """Restrict the processes (or else commodities) of row i to those with a record of its Attrib_Cond
-    attribute, in its region, whose value meets its Val_Cond."""
+    """Restrict the processes of row i to those with a record of its Attrib_Cond attribute, in its region, whose
+    value meets its Val_Cond. A row of commodities only keeps them all: Veda puts REN_Accounting's COM_TAXNET
+    (COM_PROJ >0.001) on every demand of its Cset, also those whose projection is 0 in every year."""
+    if not isinstance(df.at[i, "process"] if "process" in df.columns else None, list):
+        return
     names = _times_attribute_names()
     attr = str(df.at[i, "attrib_cond"]).strip().upper()
     attr = names.get(attr, attr)
@@ -3240,12 +3252,8 @@ def _filter_by_attribute_values(df: DataFrame, i, fi_t: DataFrame) -> None:
         records = records[records["region"] == df.at[i, "region"]]
     values = pd.to_numeric(records["value"], errors="coerce")
     records = records[condition(values).fillna(False).to_numpy(dtype=bool)]
-    for col in ("process", "commodity"):
-        items = df.at[i, col] if col in df.columns else None
-        if isinstance(items, list):
-            have = set(records[col].dropna().astype(str).str.upper())
-            df.at[i, col] = [x for x in items if str(x).upper() in have]
-            return
+    have = set(records["process"].dropna().astype(str).str.upper())
+    df.at[i, "process"] = [x for x in df.at[i, "process"] if str(x).upper() in have]
 
 
 _comparisons = {
@@ -4188,6 +4196,41 @@ def complete_processes(
     return tables
 
 
+def _assign_cost(df: DataFrame, veda_ire_sets: DataFrame) -> DataFrame:
+    """Veda's COST: the IRE_PRICE of an import, export or mining process (other_indexes IMP or EXP), else the
+    process's ACT_COST."""
+    cost_mapping = {"MIN": "IMP", "EXP": "EXP", "IMP": "IMP"}
+    cost_index = (df["original_attr"] == "COST") & df["process"].notna()
+
+    if any(cost_index):
+        processes = set(df[cost_index]["process"].unique())
+        # Index of IRE processes and their IRE sets specification
+        sets_index = veda_ire_sets["process"].isin(processes) & veda_ire_sets[
+            "sets"
+        ].isin(cost_mapping.keys())
+
+        ire_processes = set(veda_ire_sets["process"][sets_index])
+        other_processes = processes.difference(ire_processes)
+
+        if other_processes:
+            # COST of a process that is not an import, export or mining is its ACT_COST, as in Veda
+            # (SubRES_22's H2TOBRF)
+            index = cost_index & df["process"].isin(other_processes)
+            df.loc[index, ["attribute", "original_attr"]] = "ACT_COST"
+            cost_index = cost_index & ~index
+
+        if any(ire_processes):
+            # Ensure only one IRE set is specified per process
+            subst_df = veda_ire_sets[sets_index].drop_duplicates(
+                subset="process", keep="last"
+            )
+            index = cost_index & df["process"].isin(ire_processes)
+            df.loc[index, "other_indexes"] = df.loc[index, "process"].replace(
+                subst_df.set_index("process")["sets"].replace(cost_mapping).to_dict()
+            )
+    return df
+
+
 def apply_final_fixup(
     config: Config,
     tables: dict[str, DataFrame],
@@ -4239,34 +4282,7 @@ def apply_final_fixup(
         df["year"] = df["year"].astype(object)
         df.loc[i, "year"] = "BOH"
 
-    # Fill other_indexes for COST
-    cost_mapping = {"MIN": "IMP", "EXP": "EXP", "IMP": "IMP"}
-    cost_index = (df["original_attr"] == "COST") & df["process"].notna()
-
-    if any(cost_index):
-        processes = set(df[cost_index]["process"].unique())
-        # Index of IRE processes and their IRE sets specification
-        sets_index = veda_ire_sets["process"].isin(processes) & veda_ire_sets[
-            "sets"
-        ].isin(cost_mapping.keys())
-
-        ire_processes = set(veda_ire_sets["process"][sets_index])
-        other_processes = processes.difference(ire_processes)
-
-        if other_processes:
-            logger.warning(
-                f"COST won't be processed as IRE_PRICE for {other_processes}, because they are not in IMP/EXP/MIN"
-            )
-
-        if any(ire_processes):
-            # Ensure only one IRE set is specified per process
-            subst_df = veda_ire_sets[sets_index].drop_duplicates(
-                subset="process", keep="last"
-            )
-            index = cost_index & df["process"].isin(ire_processes)
-            df.loc[index, "other_indexes"] = df.loc[index, "process"].replace(
-                subst_df.set_index("process")["sets"].replace(cost_mapping).to_dict()
-            )
+    df = _assign_cost(df, veda_ire_sets)
 
     # Use Commodity to store the active commodity for EXP / IMP
     index = df["original_attr"].isin({"COST", "IRE_PRICE"})

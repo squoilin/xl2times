@@ -299,3 +299,79 @@ def test_uc_topology_knows_commodity_based_emissions(config):
     }
     out = transforms.verify_uc_topology(config, tables, model)[Tag.uc_t]
     assert list(zip(out["process"], out["commodity"])) == [("TRA_Bunk", "TRACO2N")]
+
+
+def test_attrib_cond_ignores_the_rows_own_workbook():
+    """SubRes_00_Nuc-EU_Trans sets NCAP_COST 2010 with "-NCAP_COST" beside unconditional NCAP_COST rows of
+    2020-2050: counting those, 189 nuclear units lost their 2010 investment, fixed and variable costs."""
+    nan = float("nan")
+    cols = ["attribute", "process", "region", "module_name", "module_type", "source_filename", "attrib_cond"]
+    nuc_trans = DataFrame(
+        [("NCAP_COST", ["ENFR_X", "ENFR_Y"], nan, "00_NUC-EU", "subres", "SubRes_00_Nuc-EU_Trans", nan)],
+        columns=cols,
+    )
+    other = DataFrame([("INVCOST", ["ENFR_Y"], nan, "BAU-GENERAL", "scen", "Scen_Other", nan)], columns=cols)
+    processes = DataFrame(
+        [("00_NUC-EU", "subres", "ENFR_X"), ("00_NUC-EU", "subres", "ENFR_Y")],
+        columns=["module_name", "module_type", "process"],
+    )
+    rows = DataFrame(
+        [("NCAP_COST", ["ENFR_X", "ENFR_Y"], nan, "SubRes_00_Nuc-EU_Trans", "-NCAP_COST")],
+        columns=["attribute", "process", "region", "source_filename", "attrib_cond"],
+    )
+    fi_t = DataFrame(columns=["attribute", "process", "region"])
+    out = transforms._apply_attrib_cond(rows, fi_t, [nuc_trans, other], processes)
+    # its own workbook's 2020-2050 costs do not count; another workbook's INVCOST (NCAP_COST) does
+    assert out.at[0, "process"] == ["ENFR_X"]
+    # a condition on another attribute sees the own workbook: Power_from_JRC-IDEES-2015's RCAP_BND rows follow
+    # its own CAP_BND (NO's gas CHPs: retired from 2005, not 2020, else the model is infeasible)
+    retire = DataFrame(
+        [("CAP_BND", ["ECHP_GAS"], "NO", "SC", "scen", "Scen_Power", nan)], columns=cols
+    )
+    rows = DataFrame(
+        [("RCAP_BND", ["ECHP_GAS"], "NO", "Scen_Power", "CAP_BND"),
+         ("RCAP_BND", ["ECHP_GAS"], "NO", "Scen_Power", "-CAP_BND")],
+        columns=["attribute", "process", "region", "source_filename", "attrib_cond"],
+    )
+    out = transforms._apply_attrib_cond(rows, fi_t, [retire], processes)
+    assert out.at[0, "process"] == ["ECHP_GAS"] and out.at[1, "process"] == []
+
+
+def test_value_condition_on_commodities_keeps_them_all():
+    """REN_Accounting's COM_TAXNET with COM_PROJ >0.001 reaches every demand of its Cset in Veda, also those
+    projected at 0 (129 taxes of MT, IE, DK... were missing when the condition filtered the commodities)."""
+    fi_t = DataFrame(
+        [("COM_PROJ", "MT", nan := float("nan"), "TRAI_FRT", 0.0), ("COM_PROJ", "MT", nan, "TRAI_PAS", 5.0)],
+        columns=["attribute", "region", "process", "commodity", "value"],
+    )
+    df = DataFrame(
+        [("COM_TAXNET", "MT", float("nan"), ["TRAI_FRT", "TRAI_PAS"], "COM_PROJ", ">0.001")],
+        columns=["attribute", "region", "process", "commodity", "attrib_cond", "val_cond"],
+    )
+    transforms._filter_by_attribute_values(df, 0, fi_t)
+    assert df.at[0, "commodity"] == ["TRAI_FRT", "TRAI_PAS"]
+    # on processes the condition still selects
+    procs = DataFrame(
+        [("NCAP_AF", "MT", ["P1", "P2"], "NCAP_PASTI", ">0.5")],
+        columns=["attribute", "region", "process", "attrib_cond", "val_cond"],
+    )
+    pasti = DataFrame([("NCAP_PASTI", "MT", "P1", 1.0), ("NCAP_PASTI", "MT", "P2", 0.1)],
+                      columns=["attribute", "region", "process", "value"])
+    transforms._filter_by_attribute_values(procs, 0, pasti)
+    assert procs.at[0, "process"] == ["P1"]
+
+
+def test_cost_is_act_cost_outside_trade_processes():
+    """Veda's COST is IRE_PRICE for imports, exports and mining, else ACT_COST: SubRES_22's H2TOBRF (a PRE
+    process) lost its ACT_COST of 1.2 in all 31 regions when COST was always IRE_PRICE."""
+    df = DataFrame(
+        [
+            ("IRE_PRICE", "COST", "IMPBRFCA3", float("nan"), 0.015),
+            ("IRE_PRICE", "COST", "H2TOBRF", float("nan"), 1.2),
+        ],
+        columns=["attribute", "original_attr", "process", "other_indexes", "value"],
+    )
+    ire_sets = DataFrame([("IMPBRFCA3", "IMP")], columns=["process", "sets"])
+    out = transforms._assign_cost(df, ire_sets).set_index("process")
+    assert out.at["IMPBRFCA3", "attribute"] == "IRE_PRICE" and out.at["IMPBRFCA3", "other_indexes"] == "IMP"
+    assert out.at["H2TOBRF", "attribute"] == "ACT_COST"
