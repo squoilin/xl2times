@@ -375,3 +375,57 @@ def test_cost_is_act_cost_outside_trade_processes():
     out = transforms._assign_cost(df, ire_sets).set_index("process")
     assert out.at["IMPBRFCA3", "attribute"] == "IRE_PRICE" and out.at["IMPBRFCA3", "other_indexes"] == "IMP"
     assert out.at["H2TOBRF", "attribute"] == "ACT_COST"
+
+
+def test_ceff_on_a_default_group(config):
+    """CEFF~MATI is the efficiency of the process's material inputs (group ICMFINPRO01_MATI), not of its
+    output: on ICM it left the cement finishing process unused and the cement demand to the dummy imports
+    (5.3 M of the regenerated BAU's objective)."""
+    from xl2times.datatypes import Tag
+
+    df = DataFrame(
+        [("ACT_EFF", "CEFF", "ICMFINPRO01", "MATI", pd.NA, pd.NA, "ICM", 1.0)],
+        columns=["attribute", "original_attr", "process", "other_indexes", "commodity", "commodity-in",
+                 "commodity-out", "value"],
+    )
+    df["cg"] = pd.NA
+    transforms._populate_defaults(Tag.fi_t, df, "cg", config, "original_attr")
+    assert df.at[0, "cg"] == "MATI"
+
+
+def test_wildcards_see_emission_outputs_as_veda():
+    """Pset_CO *SCO2N (ZIETASSUMPTIONS' START 2030, the DRATE 0.12 of CCS) must match the CCS plants that
+    Scen_EmisCO2 gives an ELCSCO2N factor by pattern ("EU*,PU*,CO*" with "*CCS*" in the description), and not an
+    industrial CHP whose INDSCO2N factor is 0: both were wrong and made CCS earlier and cheaper (BAU 15 % low)."""
+    from xl2times.datatypes import Tag
+
+    nan = float("nan")
+    model = TimesModel(
+        processes=DataFrame(
+            [("EUCCGASCCSPOS20", "Gas CCS post-combustion", "ELE"), ("CHPINDCSGAS15", "CHP CO2Seq GAS", "CHP"),
+             ("EUCCGAS20", "Gas CC", "ELE")],
+            columns=["process", "description", "sets"],
+        ),
+        commodities=DataFrame(
+            [("ELCGAS", "NRG", "gas"), ("ELCSCO2N", "ENV", "captured"), ("INDSCO2N", "ENV", "captured")],
+            columns=["commodity", "csets", "description"],
+        ),
+        topology=DataFrame(
+            [("EUCCGASCCSPOS20", "ELCGAS", "IN"), ("EUCCGAS20", "ELCGAS", "IN"), ("CHPINDCSGAS15", "ELCGAS", "IN")],
+            columns=["process", "commodity", "io"],
+        ),
+        custom_psets=DataFrame(columns=["process", "sets"]),
+        user_psets=DataFrame(columns=["process", "sets"]),
+        user_csets=DataFrame(columns=["commodity", "csets"]),
+    )
+    tables = {
+        Tag.fi_t: DataFrame([("ENV_ACT", "CHPINDCSGAS15", "INDSCO2N", 0.0)],
+                            columns=["attribute", "process", "commodity", "value"]),
+        Tag.tfm_ins: DataFrame(
+            [("FLO_EMIS", "ELCGAS", "EU*,PU*,CO*", "*seq*,*CCS*", "ELCSCO2N", 48.2)],
+            columns=["attribute", "pset_ci", "pset_pn", "pset_pd", "cset_cn", "value"],
+        ),
+    }
+    dictionary = transforms.generate_topology_dictionary(tables, model)
+    row = pd.Series({"pset_co": "*SCO2N"})
+    assert sorted(transforms.get_matching_items(row, dictionary, process_map)) == ["EUCCGASCCSPOS20"]

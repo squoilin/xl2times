@@ -2499,8 +2499,6 @@ def generate_topology_dictionary(
 ) -> dict[str, DataFrame]:
     # We need to be able to fetch processes based on any combination of name, description, set, comm-in, or comm-out
     # So we construct tables whose indices are names, etc. and use pd.filter
-
-    dictionary = dict()
     pros = model.processes
     coms = model.commodities
     pros_sets = pd.concat(
@@ -2516,37 +2514,54 @@ def generate_topology_dictionary(
         ignore_index=True,
     )
     pros_and_coms = model.topology[["process", "commodity", "io"]]
-    # emission outputs given by an emission factor (ENV_ACT~ELCSCO2N...) are outputs too, as in Veda
+    # emission outputs given by a non-zero emission factor (ENV_ACT~ELCSCO2N...) are outputs too, as in Veda
+    # (a factor of 0 is no flow: CHPINDCSGAS15's INDSCO2N of 0 does not make it a *SCO2N producer)
+    emission_attrs = {"ENV_ACT", "ENVACT", "FLO_EMIS"}
+    env = set(coms.loc[coms["csets"] == "ENV", "commodity"].astype(str).str.upper())
     fit = tables.get(Tag.fi_t)
     if fit is not None and {"attribute", "process", "commodity"}.issubset(fit.columns):
-        env = set(coms.loc[coms["csets"] == "ENV", "commodity"])
-        i = fit["attribute"].astype(str).str.upper().isin({"ENV_ACT", "ENVACT", "FLO_EMIS"})
-        i = i & fit["commodity"].isin(env) & fit["process"].notna()
+        i = fit["attribute"].astype(str).str.upper().isin(emission_attrs)
+        i = i & fit["commodity"].astype(str).str.upper().isin(env) & fit["process"].notna()
+        if "value" in fit.columns:
+            i = i & (pd.to_numeric(fit["value"], errors="coerce").fillna(0) != 0)
         emissions = fit.loc[i, ["process", "commodity"]].assign(io="OUT")
         pros_and_coms = pd.concat([pros_and_coms, emissions], ignore_index=True)
-        # and those inserted by transformation tables naming the processes (e.g. Scen_EmisCO2), which
-        # Veda's later scenarios see (Pset_CO *SCO2N for the CCS plants)
-        ins = tables.get(Tag.tfm_ins)
-        if ins is not None and {"attribute", "pset_pn", "cset_cn"}.issubset(ins.columns):
-            j = ins["attribute"].astype(str).str.upper().isin({"ENV_ACT", "ENVACT", "FLO_EMIS"})
-            rows = []
-            for prc, com in ins.loc[j, ["pset_pn", "cset_cn"]].dropna().itertuples(index=False):
-                items = [x.strip().upper() for x in f"{prc},{com}".split(",")]
-                if any("*" in x or "?" in x or x.startswith("-") for x in items):
-                    continue  # patterns: only explicit names are taken here
-                rows += [
-                    (p.strip().upper(), c.strip().upper())
-                    for p in str(prc).split(",")
-                    for c in str(com).split(",")
-                    if c.strip().upper() in env
-                ]
-            if rows:
-                inserted = pd.DataFrame(rows, columns=["process", "commodity"]).assign(io="OUT")
-                pros_and_coms = pd.concat([pros_and_coms, inserted], ignore_index=True)
     pros_and_coms = pros_and_coms.drop_duplicates()
+    dictionary = _topology_dictionary(pros, coms, pros_sets, coms_sets, pros_and_coms)
+    # and those inserted by transformation tables (Scen_EmisCO2's FLO_EMIS of ELCSCO2N for "EU*,PU*,CO*" with
+    # "*seq*,*CCS*" in their description), which Veda's later scenarios see (Pset_CO *SCO2N for the CCS plants)
+    ins = tables.get(Tag.tfm_ins)
+    if ins is not None and {"attribute", "cset_cn"}.issubset(ins.columns):
+        j = ins["attribute"].astype(str).str.upper().isin(emission_attrs) & ins["cset_cn"].notna()
+        if "value" in ins.columns:
+            j = j & (pd.to_numeric(ins["value"], errors="coerce").fillna(0) != 0)
+        env_names = dictionary["commodities_by_name"]
+        env_names = env_names[env_names.index.isin(env)]
+        rows = []
+        for _, row in ins[j].iterrows():
+            processes = get_matching_items(row, dictionary, process_map)
+            if not processes:
+                continue
+            commodities = filter_by_pattern(env_names, utils.remove_whitespace(str(row["cset_cn"]).upper()))
+            rows += [(p, c) for p in processes for c in commodities]
+        if rows:
+            inserted = pd.DataFrame(rows, columns=["process", "commodity"]).assign(io="OUT")
+            pros_and_coms = pd.concat([pros_and_coms, inserted], ignore_index=True).drop_duplicates()
+            dictionary = _topology_dictionary(pros, coms, pros_sets, coms_sets, pros_and_coms)
+    return dictionary
+
+
+def _topology_dictionary(
+    pros: DataFrame,
+    coms: DataFrame,
+    pros_sets: DataFrame,
+    coms_sets: DataFrame,
+    pros_and_coms: DataFrame,
+) -> dict[str, DataFrame]:
+    """Processes and commodities indexed by name, description, set, input and output, for wildcard matching."""
+    dictionary = dict()
     i_comm_in = pros_and_coms["io"] == "IN"
     i_comm_out = pros_and_coms["io"] == "OUT"
-
     dict_info = [
         {"key": "processes_by_name", "df": pros[["process"]], "col": "process"},
         {
