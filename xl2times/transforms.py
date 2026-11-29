@@ -1858,7 +1858,9 @@ def create_model_topology(
             for veda_attr, io_col in (("INPUT", "commodity-in"), ("OUTPUT", "commodity-out")):
                 rows = df[(attr == veda_attr) & df["commodity"].notna()]
                 if "value" in rows.columns:
-                    rows = rows[rows["value"].notna()]
+                    # an INPUT/OUTPUT of 0 is no flow (Veda writes neither the flow nor the topology)
+                    value = pd.to_numeric(rows["value"], errors="coerce")
+                    rows = rows[value.notna() & (value != 0)]
                 if not rows.empty:
                     top_info.append(rows[keep].assign(**{io_col: rows["commodity"]}))
         # Rows with missing values in fi_t tables can now safely be dropped.
@@ -4117,6 +4119,15 @@ def apply_final_fixup(
         _populate_defaults(Tag.fi_t, df, col, config, "original_attr")
     _populate_calculated_defaults(df, model)
 
+    # Veda writes no INPUT/OUTPUT of 0 of the base-year templates (no flow), unless it overrides another value of
+    # the same flow (a region's 0 over the all-region default)
+    io = df["original_attr"].astype(str).str.upper().isin({"INPUT", "OUTPUT"}) & (
+        df["module_type"] == "base"
+    )
+    value = pd.to_numeric(df["value"], errors="coerce")
+    key = [df[c].astype(str) for c in ["region", "process", "cg", "year"] if c in df.columns]
+    others = (io & (value != 0)).groupby(key).transform("any")
+    df = df[~(io & (value == 0) & ~others)]
     # Veda's END (last year of new capacity) is PRC_NOFF from the year after to EOH
     i = df["original_attr"].astype(str).str.upper() == "END"
     if i.any():
