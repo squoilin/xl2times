@@ -450,3 +450,16 @@ def test_ceff_update_leaves_eff_records():
     })
     out = transforms._process_query((0, row), table, Tag.tfm_upd)
     assert list(out["process"]) == ["R_ES-SH-DH_ELC06"]
+
+
+def test_zero_emission_rows_are_no_flow():
+    """CHPINDCSGAS15's rows of INDSCO2N, INDSO2N... with ENV_ACT 0 in every year: Veda writes no flow (and no
+    factor), so the CHP is not a *SCO2N producer (ZIETASSUMPTIONS' START 2030 is for the CCS plants); a row with
+    one non-zero factor stays."""
+    df = DataFrame(
+        [("CHPINDCSGAS15", "INDSCO2N", "ENV_ACT", 2015, 0.0), ("CHPINDCSGAS15", "INDSCO2N", "ENV_ACT", 2025, 0.0),
+         ("CHPINDCSGAS15", "INDCOXN", "ENV_ACT", 2015, 0.0062), ("CHPINDCSGAS15", "INDCOXN", "ENV_ACT", 2006, 0.0),
+         ("CHPINDCSGAS15", "INDELC", "EFF", 2015, 0.47)],
+        columns=["process", "commodity-out", "attribute", "year", "value"],
+    )
+    assert list(transforms._zero_emission_flows(df)) == [True, True, False, False, False]

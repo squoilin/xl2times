@@ -1817,6 +1817,26 @@ def process_processes(
     return result
 
 
+def _zero_emission_flows(df: DataFrame) -> pd.Series:
+    """The records of a data table's flows (region, process, commodities) whose only values are emission
+    factors of 0."""
+    if not {"attribute", "value", "process"}.issubset(df.columns):
+        return pd.Series(False, index=df.index)
+    names = _times_attribute_names()
+    attr = df["attribute"].astype(str).str.upper()
+    emission = attr.map(lambda a: names.get(a, a)) == "FLO_EMIS"
+    value = pd.to_numeric(df["value"], errors="coerce")
+    zero = emission & (value == 0)
+    other = value.notna() & ~zero
+    key = [
+        df[c].astype(str)
+        for c in ["region", "process", "commodity", "commodity-in", "commodity-out", "commodity-in-aux",
+                  "commodity-out-aux"]
+        if c in df.columns
+    ]
+    return zero.groupby(key).transform("any") & ~other.groupby(key).transform("any")
+
+
 def create_model_topology(
     config: Config,
     tables: list[EmbeddedXlTable],
@@ -1837,6 +1857,9 @@ def create_model_topology(
 
     def process(fit_table):
         df = fit_table.dataframe
+        # a flow of a data table whose emission factors are all 0 is no flow (Veda writes neither the topology
+        # nor the factors: INDSCO2N, INDSO2N... of CHPINDCSGAS15); inserted zeros (Scen_EmisCO2) are kept
+        df = df[~_zero_emission_flows(df)]
         cols = [col for col in columns.intersection(df.columns)]
         # Base-year templates: a row's flows belong to the topology of the regions where the row has a value
         # (as in Veda); a row with no value in any region (a pure declaration) holds in every region
