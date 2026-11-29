@@ -3298,6 +3298,10 @@ def apply_transform_tables(
         .get("BASE", set())
         .union(obj_by_module["commodity"].get("SYSSETTINGS", set()))
     )
+    # The data modules of the trade workbooks (ScenTrade_*)
+    trade_modules = set(
+        model.processes.loc[model.processes["module_type"] == "trade", "module_name"]
+    ) | set(model.commodities.loc[model.commodities["module_type"] == "trade", "module_name"])
     # Create sets attributes that require a process/commodity index
     attr_with_obj = {
         obj: config.attr_by_type[obj].union(config.attr_by_type["flow"])
@@ -3447,6 +3451,16 @@ def apply_transform_tables(
         generated_records = [g for g in generated_records if not g.empty]
         if generated_records:
             module_data = pd.concat(generated_records, ignore_index=True)
+            # the workbooks of a module in their order (Veda: ScenTrade_02 after ScenTrade_01, whatever the
+            # table types), the table types in theirs within a workbook
+            if "source_filename" in module_data.columns:
+                order = {Path(f).stem.upper(): i for i, f in enumerate(model.files)}
+                position = module_data["source_filename"].map(
+                    lambda f: order.get(Path(str(f)).stem.upper(), -1)
+                )
+                module_data = module_data.iloc[
+                    position.sort_values(kind="stable").index
+                ].reset_index(drop=True)
             module_type = module_data["module_type"].iloc[0]
             # Explode process and commodity columns and remove invalid rows
             for obj in {"process", "commodity"}.intersection(module_data.columns):
@@ -3457,9 +3471,18 @@ def apply_transform_tables(
                 drop = pd.Series(False, index=module_data.index)
                 # Exclude NA values, they may be populated later on
                 i = i & module_data[obj].notna()
-                if module_type in {"base", "subres", "trade"}:
+                if module_type in {"base", "subres"}:
                     valid_objs = (
                         obj_by_module[obj].get(data_module, set()).union(obj_suppl[obj])
+                    )
+                    # Rows with illegal process/commodity names in the module
+                    drop = drop | (~module_data[obj].isin(valid_objs) & i)
+                elif module_type == "trade":
+                    # a trade scenario (ScenTrade_02_TradeParameters) sets data of the links declared in the
+                    # trade-links workbook: any trade module's objects are legal, as in Veda
+                    valid_objs = set().union(
+                        *(objs for m, objs in obj_by_module[obj].items() if m in trade_modules),
+                        obj_suppl[obj],
                     )
                     # Rows with illegal process/commodity names in the module
                     drop = drop | (~module_data[obj].isin(valid_objs) & i)
