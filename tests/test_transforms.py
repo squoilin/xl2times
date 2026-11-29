@@ -247,3 +247,55 @@ def test_attrib_cond_sees_the_whole_case_per_region_and_module():
     # aliases are TIMES attributes (STOCK is PRC_RESID), per region
     assert out.at[3, "process"] == ["P2"]
     assert out.at[4, "process"] == ["P1", "P2"]
+
+
+def test_uc_dummies_are_commodity_groups():
+    """The UC dummies are added after create_model_cgs: without their own commodity groups COM_GRP missed them
+    (50 domain violations in TIMES-OS for the JRC_BAU regeneration; Veda's base.dd lists them in COM_GRP)."""
+    from types import SimpleNamespace
+
+    from xl2times.datatypes import Tag
+
+    model = TimesModel(
+        internal_regions={"AT", "BE"},
+        commodities=DataFrame([("AT", "ELC", "NRG")], columns=["region", "commodity", "csets"]),
+        commodity_groups=DataFrame(
+            [("AT", "ELC", "ELC", False)], columns=["region", "commodity", "commoditygroup", "gmap"]
+        ),
+        user_constraints=DataFrame([("UC1", "AT")], columns=["name", "region"]),
+        start_year=2005,
+    )
+    tables = {Tag.uc_t: DataFrame(columns=["uc_n", "attribute", "value"])}
+    transforms.add_uc_dummies(SimpleNamespace(include_dummy_imports=True), tables, model)
+    cgs = set(zip(model.commodity_groups["region"], model.commodity_groups["commoditygroup"]))
+    # declared in every region, each its own group
+    assert {("AT", "UC1_"), ("AT", "UC1-"), ("BE", "UC1_"), ("BE", "UC1-"), ("AT", "ELC")} <= cgs
+    assert not model.commodity_groups["gmap"].any()
+
+
+def test_uc_topology_knows_commodity_based_emissions(config):
+    """A fuel's consumers emit its VDA_EMCB emissions: the ESR target's -1 x TRA_Bunk TRACO2N term was dropped as
+    off-topology, the bunkers counted against the national cap and the JRC_BAU regeneration was infeasible."""
+    from xl2times.datatypes import Tag
+
+    nan = float("nan")
+    model = TimesModel(
+        internal_regions={"AT"},
+        processes=DataFrame([("AT", "TRA_Bunk")], columns=["region", "process"]),
+        commodities=DataFrame([("AT", "TRADST"), ("AT", "TRACO2N")], columns=["region", "commodity"]),
+        topology=DataFrame([("AT", "TRA_Bunk", "TRADST", "IN")], columns=["region", "process", "commodity", "io"]),
+        implied_topology=DataFrame(columns=["region", "process", "commodity", "io"]),
+        trade=DataFrame(columns=["origin", "destination", "process", "in", "out"]),
+    )
+    tables = {
+        Tag.fi_t: DataFrame(
+            [("VDA_EMCB", nan, "TRADST", "TRACO2N", 0.074)],
+            columns=["attribute", "region", "commodity", "other_indexes", "value"],
+        ),
+        Tag.uc_t: DataFrame(
+            [("UC_FLO", "UCS_ESR", "AT", "TRA_Bunk", "TRACO2N", "A", -1.0)],
+            columns=["attribute", "uc_n", "region", "process", "commodity", "top_check", "value"],
+        ),
+    }
+    out = transforms.verify_uc_topology(config, tables, model)[Tag.uc_t]
+    assert list(zip(out["process"], out["commodity"])) == [("TRA_Bunk", "TRACO2N")]

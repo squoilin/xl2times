@@ -3874,6 +3874,13 @@ def add_uc_dummies(
         .assign(csets="NRG", unit="UCU")
     )
     model.commodities = pd.concat([model.commodities, commodities], ignore_index=True)
+    # each its own commodity group, as create_model_cgs (already run) does for the others: COM_GRP holds them
+    single_cgs = commodities[["region", "commodity"]].assign(
+        commoditygroup=commodities["commodity"], gmap=False
+    )
+    model.commodity_groups = pd.concat(
+        [model.commodity_groups, single_cgs], ignore_index=True
+    ).drop_duplicates(ignore_index=True)
     trade = pd.DataFrame(
         {
             "origin": "IMPEXP",
