@@ -427,3 +427,26 @@ def test_wildcards_see_emission_outputs_as_veda():
     dictionary = transforms.generate_topology_dictionary(tables, model)
     row = pd.Series({"pset_co": "*SCO2N"})
     assert sorted(transforms.get_matching_items(row, dictionary, process_map)) == ["EUCCGASCCSPOS20"]
+
+
+def test_ceff_update_leaves_eff_records():
+    """Scen_UC_RSD-COM's COP_HP updates the CEFF of "R_ES-SH*ELC*" ground heat pumps by regional factors; Veda
+    leaves the base-year heat pumps' EFF (an activity efficiency of 3) alone, as an EFF update leaves CEFF ones."""
+    from xl2times.datatypes import Tag
+
+    nan = float("nan")
+    cols = ["process", "commodity", "attribute", "original_attr", "region", "year", "limtype", "value",
+            "module_name", "timeslice"]
+    table = DataFrame(
+        [("R_ES-SH-DH_ELC-HPG", "R_ES-DH-SPHEAT", "ACT_EFF", "EFF", "AT", 2010, nan, 3.0, "BASE", "ANNUAL"),
+         ("R_ES-SH-DH_ELC06", "R_ES-DH-SPHEAT", "ACT_EFF", "CEFF", "AT", 2011, nan, 3.6, "30_TECHS", "ANNUAL")],
+        columns=cols,
+    )
+    row = pd.Series({
+        "process": ["R_ES-SH-DH_ELC-HPG", "R_ES-SH-DH_ELC06"], "commodity": ["R_ES-DH-SPHEAT"],
+        "attribute": "ACT_EFF", "original_attr": "CEFF", "region": "AT", "year": nan, "limtype": nan,
+        "timeslice": nan, "value": "*1.005", "module_type": "scen", "module_name": "UC_RSD-COM", "sourcescen": nan,
+        "source_filename": "Scen_UC_RSD-COM", "submodule": "main",
+    })
+    out = transforms._process_query((0, row), table, Tag.tfm_upd)
+    assert list(out["process"]) == ["R_ES-SH-DH_ELC06"]

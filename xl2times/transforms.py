@@ -3152,6 +3152,17 @@ def _process_query(
             == fixed
         )
         rows_to_update = rows_to_update[same.to_numpy()]
+    # and a CEFF update leaves the EFF ones (Scen_UC_RSD-COM's COP_HP: the CEFF of "R_ES-SH*ELC*" ground heat pumps
+    # does not change the base-year heat pumps' EFF of 3)
+    elif (
+        str(row.get("original_attr", "")).upper() in {"CEFF", "CEFF-I", "CEFF-O", "CEFFICIENCY"}
+        and not rows_to_update.empty
+        and "original_attr" in table.columns
+    ):
+        activity = (
+            table.loc[rows_to_update, "original_attr"].astype(str).str.upper().map(_alias_fixed_index) == "ACT"
+        )
+        rows_to_update = rows_to_update[~activity.to_numpy()]
     if rows_to_update.empty:
         logger.info(f"A {tag.value} row generated no records.")
         return None
