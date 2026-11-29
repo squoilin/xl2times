@@ -2806,15 +2806,21 @@ def _keep_trade_side(df: DataFrame, trade: DataFrame) -> DataFrame:
     df = df.drop(columns="trade_side")
     if trade.empty or not {"origin", "destination", "process"}.issubset(trade.columns) or "region" not in df.columns:
         return df
-    links = set(trade["process"])
-    origins = set(zip(trade["origin"], trade["process"]))
-    destinations = set(zip(trade["destination"], trade["process"]))
-    key = list(zip(df["region"], df["process"]))
-    is_link = df["process"].isin(links)
-    wrong_in = (side == "IN") & is_link & ~pd.Series([k in origins for k in key], index=df.index)
-    wrong_out = (side == "OUT") & is_link & ~pd.Series([k in destinations for k in key], index=df.index)
+    # only the rows of a trade link with a side (a merge, not a Python loop: the tables have millions of rows)
+    rows = side.notna() & df["process"].isin(set(trade["process"]))
+    if rows.any():
+        ends = pd.concat(
+            [
+                trade[["origin", "process"]].rename(columns={"origin": "region"}).assign(end="IN"),
+                trade[["destination", "process"]].rename(columns={"destination": "region"}).assign(end="OUT"),
+            ],
+            ignore_index=True,
+        ).drop_duplicates()
+        cand = df.loc[rows, ["region", "process"]].assign(end=side[rows]).reset_index()
+        ok = cand.merge(ends, on=["region", "process", "end"])["index"]
+        df = df[~rows | df.index.isin(ok)]
     # (a fresh index: the callers align masks built before a merge with the merged table)
-    return df[~(wrong_in | wrong_out)].reset_index(drop=True)
+    return df.reset_index(drop=True)
 
 
 def _apply_attrib_cond(
