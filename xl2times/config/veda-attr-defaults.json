@@ -259,7 +259,6 @@
   "CEFF": {
     "defaults": {
       "cg": [
-        "other_indexes",
         "commodity",
         "commodity-in",
         "commodity-out",
@@ -273,7 +272,6 @@
   "CEFF-I": {
     "defaults": {
       "cg": [
-        "other_indexes",
         "commodity",
         "commodity-in"
       ],
@@ -284,7 +282,6 @@
   "CEFF-O": {
     "defaults": {
       "cg": [
-        "other_indexes",
         "commodity",
         "commodity-out"
       ],
@@ -295,7 +292,6 @@
   "CEFFICIENCY": {
     "defaults": {
       "cg": [
-        "other_indexes",
         "commodity",
         "commodity-in",
         "commodity-out"

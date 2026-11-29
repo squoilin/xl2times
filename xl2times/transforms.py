@@ -4211,6 +4211,21 @@ def complete_processes(
     return tables
 
 
+def _ceff_on_default_groups(df: DataFrame) -> DataFrame:
+    """CEFF~MATI is the efficiency of the process's default group (ICMFINPRO01_MATI, named later), not of the row's
+    commodity; another Other_Indexes (a user group such as CG_ETHA of the blending processes) leaves the
+    commodity's CEFF alone, as in Veda."""
+    if "other_indexes" not in df.columns:
+        return df
+    ceff = df["original_attr"].astype(str).str.upper().isin({"CEFF", "CEFF-I", "CEFF-O", "CEFFICIENCY"})
+    i = ceff & df["other_indexes"].isin(default_pcg_suffixes)
+    if i.any():
+        if "cg" not in df.columns:
+            df["cg"] = pd.NA
+        df.loc[i & df["cg"].isna(), "cg"] = df.loc[i & df["cg"].isna(), "other_indexes"]
+    return df
+
+
 def _assign_cost(df: DataFrame, veda_ire_sets: DataFrame) -> DataFrame:
     """Veda's COST: the IRE_PRICE of an import, export or mining process (other_indexes IMP or EXP), else the
     process's ACT_COST."""
@@ -4257,6 +4272,7 @@ def apply_final_fixup(
         ignore_index=True
     )
     df = tables[Tag.fi_t]
+    df = _ceff_on_default_groups(df)
     for col in ["other_indexes", "cg"]:
         _populate_defaults(Tag.fi_t, df, col, config, "original_attr")
     _populate_calculated_defaults(df, model)

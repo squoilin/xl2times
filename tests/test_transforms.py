@@ -377,20 +377,18 @@ def test_cost_is_act_cost_outside_trade_processes():
     assert out.at["H2TOBRF", "attribute"] == "ACT_COST"
 
 
-def test_ceff_on_a_default_group(config):
+def test_ceff_on_a_default_group():
     """CEFF~MATI is the efficiency of the process's material inputs (group ICMFINPRO01_MATI), not of its
     output: on ICM it left the cement finishing process unused and the cement demand to the dummy imports
-    (5.3 M of the regenerated BAU's objective)."""
-    from xl2times.datatypes import Tag
-
+    (5.3 M of the regenerated BAU's objective). A user group in Other_Indexes (CG_ETHA of the blending
+    processes) does not move the CEFF off its commodity."""
     df = DataFrame(
-        [("ACT_EFF", "CEFF", "ICMFINPRO01", "MATI", pd.NA, pd.NA, "ICM", 1.0)],
-        columns=["attribute", "original_attr", "process", "other_indexes", "commodity", "commodity-in",
-                 "commodity-out", "value"],
+        [("ACT_EFF", "CEFF", "ICMFINPRO01", "MATI", pd.NA, 1.0),
+         ("ACT_EFF", "CEFF", "BLDGSLE85", "CG_ETHA", "BIOETHA", 0.0268)],
+        columns=["attribute", "original_attr", "process", "other_indexes", "commodity", "value"],
     )
-    df["cg"] = pd.NA
-    transforms._populate_defaults(Tag.fi_t, df, "cg", config, "original_attr")
-    assert df.at[0, "cg"] == "MATI"
+    out = transforms._ceff_on_default_groups(df)
+    assert out.at[0, "cg"] == "MATI" and pd.isna(out.at[1, "cg"])
 
 
 def test_wildcards_see_emission_outputs_as_veda():
