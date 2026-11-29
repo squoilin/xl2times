@@ -2774,7 +2774,9 @@ def _apply_attrib_cond(
     of Power_from_JRC-IDEES-2015, which comes before it), as in Veda. A condition on the attribute the row itself
     sets does not see its own workbook's inserts of it (SubRes_00_Nuc-EU_Trans's NCAP_COST of 2020-2050 do not stop
     its "-NCAP_COST" row of 2010); one on another attribute does (Power_from_JRC-IDEES-2015's retirements follow
-    its own CAP_BND)."""
+    its own CAP_BND). A base-year or SubRES transformation file's condition sees the base-year and SubRES data only,
+    which Veda has before any scenario (BY_Trans's CUM 0 of the reserves "-COST" is not stopped by
+    Scen_FuelPrices_REF2016's COST of Norway's MINOILRSV2)."""
     if fi_t is None or "attrib_cond" not in df.columns or "process" not in df.columns:
         return df
     rows = df["attrib_cond"].notna() & df["process"].notna()
@@ -2782,7 +2784,7 @@ def _apply_attrib_cond(
         return df
     names = _times_attribute_names()
     cols = ["attribute", "process", "region"]
-    records = [fi_t.reindex(columns=cols).assign(source_filename=pd.NA)]
+    records = [fi_t.reindex(columns=[*cols, "module_type"]).assign(source_filename=pd.NA)]
     for t in transforms:
         if t is not None and {"attribute", "process"}.issubset(t.columns):
             # (conditional rows are not data the conditions see: "-PRC_CAPACT" must not see its own inserts)
@@ -2795,7 +2797,7 @@ def _apply_attrib_cond(
                 declared = processes[["module_name", "process"]].drop_duplicates()
                 t = t.merge(declared.assign(declared=True), on=["module_name", "process"], how="left")
                 t = t[~t["module_type"].isin({"base", "subres"}) | t["declared"].eq(True)]
-            records.append(t[[*cols, "source_filename"]])
+            records.append(t[[*cols, "module_type", "source_filename"]])
     records = pd.concat(records, ignore_index=True).dropna(subset=["process"])
     records["attribute"] = records["attribute"].astype(str).str.upper().map(lambda a: names.get(a, a))
     records["process"] = records["process"].astype(str).str.upper()
@@ -2808,20 +2810,23 @@ def _apply_attrib_cond(
         region = str(region).upper() if isinstance(region, str) else None
         source = df.at[i, "source_filename"] if "source_filename" in df.columns else None
         target = names.get(str(df.at[i, "attribute"]).upper(), str(df.at[i, "attribute"]).upper())
+        base = (df.at[i, "module_type"] if "module_type" in df.columns else None) in {"base", "subres"}
         for cond in str(df.at[i, "attrib_cond"]).split(","):
             cond = cond.strip().upper()
             if not cond:
                 continue
             attr = names.get(cond.lstrip("-"), cond.lstrip("-"))
             own = source if isinstance(source, str) and attr == target else None
-            if (attr, region, own) not in having:
+            if (attr, region, own, base) not in having:
                 r = records[records["attribute"] == attr]
                 if region is not None:
                     r = r[r["region"].isna() | (r["region"].astype(str).str.upper() == region)]
                 if own is not None:
                     r = r[r["source_filename"].ne(own).fillna(True).astype(bool)]
-                having[(attr, region, own)] = set(r["process"])
-            have = having[(attr, region, own)]
+                if base:
+                    r = r[~r["module_type"].isin({"scen", "trade", "demand"})]
+                having[(attr, region, own, base)] = set(r["process"])
+            have = having[(attr, region, own, base)]
             keep = keep - have if cond.startswith("-") else keep & have
         df.at[i, "process"] = sorted(keep)
     return df

@@ -473,3 +473,22 @@ def test_report_options_split():
     out = transforms._split_report_options(df)
     assert list(out["other_indexes"]) == ["NCAP", "ACT", "ACT"]
     assert list(out["stage"][:2]) == ["1", "9"] and pd.isna(out.at[2, "stage"])
+
+
+def test_base_year_conditions_see_no_scenario():
+    """BY_Trans gives CUM 0 to the reserves without a COST ("-COST"); Norway's MINOILRSV2 has none in the base year
+    (only Scen_FuelPrices_REF2016 prices it), so it gets CUM 0 as published; a scenario's condition does see the
+    scenario's COST. Without it, the regenerated BAU drew on an empty reserve."""
+    nan = float("nan")
+    fi_t = DataFrame([("COST", "MINOILRSV2", "LT", "base")], columns=["attribute", "process", "region", "module_type"])
+    prices = DataFrame(
+        [("COST", ["MINOILRSV2"], "NO", "FUELPRICES_REF2016", "scen", "Scen_FuelPrices_REF2016", nan)],
+        columns=["attribute", "process", "region", "module_name", "module_type", "source_filename", "attrib_cond"],
+    )
+    rows = DataFrame(
+        [("ACT_CUM", ["MINOILRSV2"], "NO", "base", "BY_Trans", "-COST"),
+         ("ACT_CUM", ["MINOILRSV2"], "NO", "scen", "Scen_Other", "-COST")],
+        columns=["attribute", "process", "region", "module_type", "source_filename", "attrib_cond"],
+    )
+    out = transforms._apply_attrib_cond(rows, fi_t, [prices])
+    assert out.at[0, "process"] == ["MINOILRSV2"] and out.at[1, "process"] == []
