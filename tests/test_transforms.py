@@ -463,3 +463,13 @@ def test_zero_emission_rows_are_no_flow():
         columns=["process", "commodity-out", "attribute", "year", "value"],
     )
     assert list(transforms._zero_emission_flows(df)) == [True, True, False, False, False]
+
+
+def test_report_options_split():
+    """SysSettings' RPT_OPT rows give "NCAP~1" in Other_Indexes: the item and the option. Unsplit, the 11 switches
+    were lost and the regenerated runs reported no Cost_NPV."""
+    df = DataFrame([("RPT_OPT", "NCAP~1", 1.0), ("RPT_OPT", "ACT~9", 0.001), ("ACT_EFF", "ACT", 1.0)],
+                   columns=["attribute", "other_indexes", "value"])
+    out = transforms._split_report_options(df)
+    assert list(out["other_indexes"]) == ["NCAP", "ACT", "ACT"]
+    assert list(out["stage"][:2]) == ["1", "9"] and pd.isna(out.at[2, "stage"])

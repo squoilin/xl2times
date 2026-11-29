@@ -4247,6 +4247,22 @@ def complete_processes(
     return tables
 
 
+def _split_report_options(df: DataFrame) -> DataFrame:
+    """RPT_OPT's two indexes are given in one Other_Indexes cell, "NCAP~1" (SysSettings' run-file switches): the
+    item, then the option (TIMES-OS reports Cost_NPV only with them)."""
+    if not {"attribute", "other_indexes"}.issubset(df.columns):
+        return df
+    i = (df["attribute"] == "RPT_OPT") & df["other_indexes"].astype(str).str.contains("~", regex=False)
+    if i.any():
+        parts = df.loc[i, "other_indexes"].astype(str).str.split("~", n=1, expand=True)
+        df = df.copy()
+        df["stage"] = df["stage"] if "stage" in df.columns else pd.NA
+        df["stage"] = df["stage"].astype(object)
+        df.loc[i, "other_indexes"] = parts[0].str.strip().str.upper()
+        df.loc[i, "stage"] = parts[1].str.strip()
+    return df
+
+
 def _ceff_on_default_groups(df: DataFrame) -> DataFrame:
     """CEFF~MATI is the efficiency of the process's default group (ICMFINPRO01_MATI, named later), not of the row's
     commodity; another Other_Indexes (a user group such as CG_ETHA of the blending processes) leaves the
@@ -4308,6 +4324,7 @@ def apply_final_fixup(
         ignore_index=True
     )
     df = tables[Tag.fi_t]
+    df = _split_report_options(df)
     for col in ["other_indexes", "cg"]:
         _populate_defaults(Tag.fi_t, df, col, config, "original_attr")
     _populate_calculated_defaults(df, model)
