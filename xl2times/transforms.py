@@ -1057,6 +1057,22 @@ def create_model_units(
     return tables
 
 
+def _milestone_periods(start_year: int, milestones: list[int]) -> DataFrame:
+    """Periods of explicit milestone years, with the boundaries TIMES gives milestones that are not period midpoints
+    (ppmain's ALTOBJ, as for Veda's milestone lists): each period ends halfway to the next milestone, the first
+    begins at the start year, the last ends as far after its milestone as it begins before (to a multiple of 5)."""
+    m = list(milestones)
+    if not m or m[0] != start_year:
+        raise ValueError(f"the first milestone year must be the start year {start_year}: {m}")
+    e = [(a + b) // 2 for a, b in zip(m, m[1:])]
+    b = [start_year] + [x + 1 for x in e]
+    span = m[-1] - b[-1] + 1
+    e.append(2 * m[-1] - b[-1] + 1 - (1 if span % 5 else 0))
+    df = DataFrame({"d": [y2 - y1 + 1 for y1, y2 in zip(b, e)], "b": b, "e": e, "m": m})
+    df["year"] = df["m"]
+    return df.astype(int)
+
+
 def process_time_periods(
     config: Config,
     tables: list[EmbeddedXlTable],
@@ -1065,6 +1081,17 @@ def process_time_periods(
     model.start_year = utils.get_scalar(Tag.start_year, tables)
     active_pdef = utils.get_scalar(Tag.active_p_def, tables)
     df = utils.single_table(tables, Tag.time_periods).dataframe
+
+    if active_pdef.lower() not in df.columns:
+        # Veda's other definition: explicit milestone years (~Milestoneyears, rows of type "milestoneyear")
+        ms = utils.single_table(tables, Tag.milestoneyears).dataframe
+        col = active_pdef.lower()
+        if col not in ms.columns:
+            raise ValueError(f"ActivePDef {active_pdef} is neither a ~TimePeriods nor a ~Milestoneyears column")
+        kind = ms[ms.columns[0]].astype(str).str.strip().str.lower()
+        years = pd.to_numeric(ms.loc[kind == "milestoneyear", col], errors="coerce").dropna().astype(int)
+        model.time_periods = _milestone_periods(int(model.start_year), sorted(years))
+        return tables
 
     active_series = df[active_pdef.lower()]
     # Remove empty rows

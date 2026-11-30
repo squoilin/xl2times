@@ -602,3 +602,14 @@ def test_worker_count_follows_the_allocation(monkeypatch):
     assert utils.worker_count() == 3
     monkeypatch.setenv("XL2TIMES_WORKERS", "2")
     assert utils.worker_count() == 2
+
+
+def test_milestone_year_periods():
+    """ActivePDef naming a ~Milestoneyears list (the 2019 base year's milestones 2019, 2020, 2023, 2025, 2030 ... 2060,
+    decision D10 of the update): the milestones as given, TIMES's boundaries halfway between them (ALTOBJ). Period
+    lengths alone cannot give 2023 and 2025 as consecutive midpoints."""
+    df = transforms._milestone_periods(2019, [2019, 2020, 2023, 2025, 2030, 2035, 2040, 2045, 2050, 2060])
+    assert list(df["m"]) == [2019, 2020, 2023, 2025, 2030, 2035, 2040, 2045, 2050, 2060]
+    assert list(df["b"]) == [2019, 2020, 2022, 2025, 2028, 2033, 2038, 2043, 2048, 2056]
+    assert list(df["e"]) == [2019, 2021, 2024, 2027, 2032, 2037, 2042, 2047, 2055, 2065]
+    assert (df["d"] == df["e"] - df["b"] + 1).all()
