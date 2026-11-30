@@ -1837,6 +1837,59 @@ def _zero_emission_flows(df: DataFrame) -> pd.Series:
     return zero.groupby(key).transform("any") & ~other.groupby(key).transform("any")
 
 
+_SIDES = {
+    "in": ("INPUT", ["commodity-in", "commodity-in-aux"]),
+    "out": ("OUTPUT", ["commodity-out", "commodity-out-aux"]),
+}
+
+
+def _zero_flow_rows(df: DataFrame) -> dict[str, pd.Series]:
+    """For each side ("in": INPUT, "out": OUTPUT), the records of a data table's rows (process and flows) whose
+    INPUT (resp. OUTPUT) values in their region are all 0: Veda creates no such input (output) flow there, neither
+    the topology nor the INPUT/OUTPUT data; the row's other attributes (AF, costs) stay."""
+    flows = [c for c in ["commodity-in", "commodity-out", "commodity-in-aux", "commodity-out-aux"] if c in df.columns]
+    none = pd.Series(False, index=df.index)
+    if not flows or not {"attribute", "value", "process"}.issubset(df.columns):
+        return {side: none for side in _SIDES}
+    attr = df["attribute"].astype(str).str.upper()
+    value = pd.to_numeric(df["value"], errors="coerce")
+    key = [df[c].astype(str) for c in ["process", *flows, "region"] if c in df.columns]
+    out = {}
+    for side, (name, cols) in _SIDES.items():
+        if not any(c in df.columns for c in cols):
+            out[side] = none
+            continue
+        given = (attr == name) & value.notna()
+        has = given.groupby(key).transform("any")
+        nonzero = (given & (value != 0)).groupby(key).transform("any")
+        out[side] = has & ~nonzero
+    return out
+
+
+def _drop_zero_flow_data(df: DataFrame, topology: DataFrame) -> DataFrame:
+    """The INPUT (OUTPUT) records flagged by create_model_topology ("_zero_flow": the side) dropped unless another
+    row made their flow (a value for all regions with a 0 in one region keeps the 0 there: SPIPGAS100's SUPRPP)."""
+    if "_zero_flow" not in df.columns:
+        return df
+    side = df["_zero_flow"]
+    df = df.drop(columns="_zero_flow")
+    if side.isna().all():
+        return df
+    regional = set(zip(topology["region"], topology["process"], topology["commodity"]))
+    anywhere = set(zip(topology["process"], topology["commodity"]))
+
+    def exists(row) -> bool:
+        cols = [c for c in _SIDES[side[row.name]][1] if c in row.index]
+        coms = [row[c] for c in cols if pd.notna(row[c])]
+        if "region" in row.index and pd.notna(row["region"]):
+            return any((row["region"], row["process"], c) in regional for c in coms)
+        return any((row["process"], c) in anywhere for c in coms)
+
+    flagged = df[side.notna()]
+    found = flagged.apply(exists, axis=1).astype(bool)
+    return df.drop(index=found.index[~found]).reset_index(drop=True)
+
+
 def create_model_topology(
     config: Config,
     tables: list[EmbeddedXlTable],
@@ -1860,7 +1913,16 @@ def create_model_topology(
         # a flow of a data table whose emission factors are all 0 is no flow (Veda writes neither the topology
         # nor the factors: INDSCO2N, INDSO2N... of CHPINDCSGAS15); inserted zeros (Scen_EmisCO2) are kept
         df = df[~_zero_emission_flows(df)]
+        # an INPUT/OUTPUT of 0 is no flow there either (NEUDEMAND00's and TRA_Nav's fuels and the coke ovens'
+        # inputs in the regions where they are 0; INDCOK of ICMDRYPRD01 and INDGAS of IISELAFUR01 in SubRES_10):
+        # without it, the ETS emission factors of those fuels (Pset_CI) were inserted and the fuels usable
+        zero = _zero_flow_rows(df)
         cols = [col for col in columns.intersection(df.columns)]
+        top = df[cols].copy()
+        for side, (_, side_cols) in _SIDES.items():
+            for c in side_cols:
+                if c in top.columns:
+                    top.loc[zero[side], c] = None
         # Base-year templates: a row's flows belong to the topology of the regions where the row has a value
         # (as in Veda); a row with no value in any region (a pure declaration) holds in every region
         if {"value", "region", "module_type"}.issubset(df.columns) and (df["module_type"] == "base").all():
@@ -1872,9 +1934,9 @@ def create_model_topology(
             ]
             has_value = df["value"].notna()
             any_value = has_value.groupby(key).transform("any") if key else has_value
-            top_info.append(df.loc[has_value | ~any_value, cols])
+            top_info.append(top.loc[has_value | ~any_value])
         else:
-            top_info.append(df[cols])
+            top_info.append(top)
         # Rows giving INPUT/OUTPUT of a commodity named in CommName (Attribute column layout, as in the
         # base-year templates) make that commodity an input/output of the process, as in Veda
         if {"attribute", "commodity"}.issubset(df.columns):
@@ -1889,7 +1951,12 @@ def create_model_topology(
                 if not rows.empty:
                     top_info.append(rows[keep].assign(**{io_col: rows["commodity"]}))
         # Rows with missing values in fi_t tables can now safely be dropped.
-        df = df.dropna(subset=["value"], axis=0, ignore_index=True)
+        attr = df["attribute"].astype(str).str.upper() if "attribute" in df.columns else None
+        flag = pd.Series(None, index=df.index, dtype=object)
+        if attr is not None:
+            for side, (name, _) in _SIDES.items():
+                flag[(attr == name) & zero[side]] = side
+        df = df.assign(_zero_flow=flag).dropna(subset=["value"], axis=0, ignore_index=True)
         return replace(fit_table, dataframe=df)
 
     tables = [process(t) if t.tag == Tag.fi_t else t for t in tables]
@@ -1931,7 +1998,10 @@ def create_model_topology(
             topology = topology.explode(col, ignore_index=True)
     model.topology = topology
 
-    return tables
+    return [
+        replace(t, dataframe=_drop_zero_flow_data(t.dataframe, topology)) if t.tag == Tag.fi_t else t
+        for t in tables
+    ]
 
 
 def remove_zero_efficiency_processes(
@@ -4163,6 +4233,14 @@ def enforce_availability(
         ).reset_index(drop=True)
         tables[Tag.fi_t] = _remove_invalid_rows(
             tables[Tag.fi_t],
+            df,
+            verify_cols,
+            limit_to={"module_name": modules_with_ava},
+        ).reset_index(drop=True)
+        # and the module's own flows: a process also declared elsewhere (ICLSTDPRO01, in the base year and in
+        # SubRES_10 with ICLHTH -> SYNH2CT, made unavailable there) keeps only the flows of its other declaration
+        model.topology = _remove_invalid_rows(
+            model.topology.reset_index(drop=True),
             df,
             verify_cols,
             limit_to={"module_name": modules_with_ava},

@@ -535,3 +535,56 @@ def test_trade_links_matched_on_their_side():
     assert "trade_side" not in out.columns
     # a fresh index (apply_transform_tables aligns its masks with a merged table: gaps kept invalid rows)
     assert list(out.index) == [0, 1]
+
+
+def test_zero_inputs_are_no_flow():
+    """An INPUT (OUTPUT) of 0 creates no input (output) flow in its region (Veda): NEUDEMAND00's OILRFG where 0,
+    SubRES_10's INDCOK of ICMDRYPRD01, whose row keeps its AF and costs; navigation's TRAGSLSP95 input of 0 leaves its
+    TNav output; a 0 in one region of a row with a value for all regions keeps the flow and the 0 (SPIPGAS100's
+    SUPRPP in FI). The regenerated BAU had these fuels as inputs, with the ETS emission factors that TFM_INS inserts
+    on them."""
+    nan = float("nan")
+    df = DataFrame(
+        [("NEUDEMAND00", "OILRFG", None, "INPUT", "AT", 0.0), ("NEUDEMAND00", "OILRFG", None, "INPUT", "DE", 0.0016),
+         ("ICMDRYPRD01", "INDCOK", None, "AF", nan, 0.95), ("ICMDRYPRD01", "INDCOK", None, "INPUT", nan, 0.0),
+         ("ICMDRYPRD01", "INDGAS", None, "INPUT", nan, 0.0058),
+         ("SPIPGAS100", "SUPRPP", None, "INPUT", nan, 1.3e-6), ("SPIPGAS100", "SUPRPP", None, "INPUT", "FI", 0.0),
+         ("TRA_NAV", "TRAGSLSP95", "TNAV", "INPUT", "AT", 0.0)],
+        columns=["process", "commodity-in", "commodity-out", "attribute", "region", "value"],
+    )
+    zero = transforms._zero_flow_rows(df)
+    assert list(zero["in"]) == [True, False, True, True, False, False, True, True]
+    assert not zero["out"].any()
+    side = pd.Series([("in" if z and a == "INPUT" else None) for z, a in zip(zero["in"], df["attribute"])])
+    topology = DataFrame(
+        [("DE", "NEUDEMAND00", "OILRFG"), ("FI", "SPIPGAS100", "SUPRPP"), ("AT", "ICMDRYPRD01", "INDGAS"),
+         ("AT", "TRA_NAV", "TNAV")],
+        columns=["region", "process", "commodity"],
+    )
+    out = transforms._drop_zero_flow_data(df.assign(_zero_flow=side), topology)
+    assert list(out["attribute"]) == ["INPUT", "AF", "INPUT", "INPUT", "INPUT"]
+    assert list(out["region"].fillna("-")) == ["DE", "-", "-", "-", "FI"] and "_zero_flow" not in out.columns
+
+
+def test_unavailable_module_drops_its_own_flows(config):
+    """ICLSTDPRO01 is a base-year process and also a SubRES_10 one (ICLHTH -> SYNH2CT) that the SubRES's TFM_AVA
+    makes unavailable everywhere: the base-year flows stay, the SubRES ones go (they did not, without data)."""
+    model = TimesModel()
+    model.processes = DataFrame(
+        [("AT", "ICLSTDPRO01", "BASE"), ("AT", "ICLSTDPRO01", "SUBRES_10")],
+        columns=["region", "process", "module_name"],
+    )
+    model.topology = DataFrame(
+        [("AT", "ICLSTDPRO01", "INDELC", "IN", "BASE"), ("AT", "ICLSTDPRO01", "ICLHTH", "IN", "SUBRES_10"),
+         ("AT", "ICLSTDPRO01", "SYNH2CT", "OUT", "SUBRES_10")],
+        columns=["region", "process", "commodity", "io", "module_name"],
+    )
+    tables = {
+        transforms.Tag.tfm_ava: DataFrame([(["ICLSTDPRO01"], "AT", "SUBRES_10", 0)],
+                                          columns=["process", "region", "module_name", "value"]),
+        transforms.Tag.fi_t: DataFrame([("AT", "ICLSTDPRO01", "SUBRES_10", "NCAP_COST", 750.0)],
+                                       columns=["region", "process", "module_name", "attribute", "value"]),
+    }
+    transforms.enforce_availability(config, tables, model)
+    assert list(model.topology["commodity"]) == ["INDELC"]
+    assert tables[transforms.Tag.fi_t].empty
