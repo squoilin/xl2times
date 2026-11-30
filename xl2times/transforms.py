@@ -2837,6 +2837,8 @@ def process_wildcards(
             df = tables[tag]
 
             df = _mark_trade_side(df)
+            if tag != Tag.uc_t:
+                df = _mark_inputs(df)
             for item_type in ["process", "commodity"]:
                 item_map = item_maps[item_type]
                 if set(df.columns).intersection(set(item_map.keys())):
@@ -2890,6 +2892,50 @@ def _mark_trade_side(df: DataFrame) -> DataFrame:
     df.loc[ci & ~co, "trade_side"] = "IN"
     df.loc[co & ~ci, "trade_side"] = "OUT"
     return df
+
+
+def _mark_inputs(df: DataFrame) -> DataFrame:
+    """Before the wildcards are matched: the input pattern (Pset_CI) of a row that selects processes by their inputs,
+    for _keep_regional_inputs once the rows are by region."""
+    if "pset_ci" not in df.columns:
+        return df
+    pattern = df["pset_ci"].map(
+        lambda x: utils.remove_whitespace(x.upper())
+        if isinstance(x, str) and utils.remove_negative_patterns(utils.remove_whitespace(x.upper()))
+        else None
+    )
+    if pattern.isna().all():
+        return df
+    return df.assign(pset_ci_regional=pattern)
+
+
+def _keep_regional_inputs(df: DataFrame, topology: DataFrame, trade: DataFrame) -> DataFrame:
+    """Once rows are by region and process: a row that selected processes by their inputs (Pset_CI) keeps a process
+    in a region only where it has such an input there, as Veda matches the regional topology. ZIETASSUMPTIONS_DRATE's
+    0.12 for the consumers of IND* is not for Lithuania's ICMFINPRO00, which has no IND* input there (only in other
+    countries), nor are Scen_EmisCO2's factors for fuels a process does not use in that country. Trade links are
+    _keep_trade_side's."""
+    if "pset_ci_regional" not in df.columns:
+        return df
+    pattern = df["pset_ci_regional"]
+    df = df.drop(columns="pset_ci_regional")
+    if "region" not in df.columns or "process" not in df.columns or topology.empty:
+        return df
+    rows = pattern.notna() & df["region"].notna() & df["process"].notna()
+    if not trade.empty and "process" in trade.columns:
+        rows &= ~df["process"].isin(set(trade["process"]))
+    if not rows.any():
+        return df
+    inputs = topology.loc[topology["io"] == "IN", ["region", "process", "commodity"]].drop_duplicates()
+    names = df_indexed_by_col(inputs[["commodity"]], "commodity")
+    keep = []
+    for pat, idx in df[rows].groupby(pattern[rows]).groups.items():
+        coms = filter_by_pattern(names, pat)
+        flows = inputs.loc[inputs["commodity"].isin(coms), ["region", "process"]].drop_duplicates()
+        cand = df.loc[idx, ["region", "process"]].reset_index()
+        keep.extend(cand.merge(flows, on=["region", "process"])["index"])
+    drop = rows & ~df.index.isin(keep)
+    return df[~drop].reset_index(drop=True)
 
 
 def _keep_trade_side(df: DataFrame, trade: DataFrame) -> DataFrame:
@@ -3594,7 +3640,7 @@ def apply_transform_tables(
         ):
             table = tables[Tag.fi_t]
             index = tables[Tag.tfm_dins]["module_name"] == data_module
-            updates = tables[Tag.tfm_dins][index].filter([*table.columns, "trade_side"], axis=1)
+            updates = tables[Tag.tfm_dins][index].filter([*table.columns, "trade_side", "pset_ci_regional"], axis=1)
             generated_records.append(updates)
         if (
             Tag.tfm_ins in tables
@@ -3625,7 +3671,7 @@ def apply_transform_tables(
                 )
                 if new_tables:
                     generated_records.append(pd.concat(new_tables, ignore_index=True))
-            updates = inserts.filter([*table.columns, "top_check", "trade_side"], axis=1)
+            updates = inserts.filter([*table.columns, "top_check", "trade_side", "pset_ci_regional"], axis=1)
             generated_records.append(updates)
 
         if (
@@ -3721,6 +3767,7 @@ def apply_transform_tables(
                 module_data = module_data.explode(obj, ignore_index=True)
                 if obj == "process":
                     module_data = _keep_trade_side(module_data, model.trade)
+                    module_data = _keep_regional_inputs(module_data, model.topology, model.trade)
                 # Index of rows with relevant attributes
                 i = module_data["attribute"].isin(attr_with_obj[obj])
                 # Create an index to control which rows to drop
@@ -3749,7 +3796,7 @@ def apply_transform_tables(
                 drop = drop | (i & (module_data["_merge"] == "left_only"))
                 module_data = module_data[~drop].drop(columns="_merge")
 
-            module_data = module_data.drop(columns="trade_side", errors="ignore")
+            module_data = module_data.drop(columns=["trade_side", "pset_ci_regional"], errors="ignore")
             module_data = _apply_top_check(config, module_data, model.topology)
             if not module_data.empty:
                 tables[Tag.fi_t] = pd.concat(

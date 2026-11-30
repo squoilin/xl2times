@@ -613,3 +613,24 @@ def test_milestone_year_periods():
     assert list(df["b"]) == [2019, 2020, 2022, 2025, 2028, 2033, 2038, 2043, 2048, 2056]
     assert list(df["e"]) == [2019, 2021, 2024, 2027, 2032, 2037, 2042, 2047, 2055, 2065]
     assert (df["d"] == df["e"] - df["b"] + 1).all()
+
+
+def test_inputs_matched_in_the_region():
+    """A row selecting processes by their inputs (Pset_CI IND*, ZIETASSUMPTIONS_DRATE's 0.12) keeps a process only in
+    the regions where it has such an input: ICMFINPRO00 takes INDELC in AT, not in LT (the regenerated NetZero had
+    33 discount rates and 1,300 emission factors the published model has not); trade links are left to the
+    trade-side rule."""
+    df = DataFrame(
+        [("NCAP_DRATE", "AT", "ICMFINPRO00", 0.12, "IND*"), ("NCAP_DRATE", "LT", "ICMFINPRO00", 0.12, "IND*"),
+         ("NCAP_DRATE", "LT", "TB_X_LT_AT", 0.12, "IND*"), ("NCAP_DRATE", "LT", "ICMFINPRO00", 0.1, None)],
+        columns=["attribute", "region", "process", "value", "pset_ci_regional"],
+    )
+    topology = DataFrame(
+        [("AT", "ICMFINPRO00", "INDELC", "IN"), ("AT", "ICMFINPRO00", "MCMCLK", "IN"), ("LT", "ICMFINPRO00", "MCMCLK", "IN")],
+        columns=["region", "process", "commodity", "io"],
+    )
+    trade = DataFrame([("TB_X_LT_AT", "LT", "AT")], columns=["process", "origin", "destination"])
+    out = transforms._keep_regional_inputs(df, topology, trade)
+    assert list(zip(out["region"], out["process"], out["value"])) == [
+        ("AT", "ICMFINPRO00", 0.12), ("LT", "TB_X_LT_AT", 0.12), ("LT", "ICMFINPRO00", 0.1)]
+    assert "pset_ci_regional" not in out.columns
