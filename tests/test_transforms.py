@@ -634,3 +634,20 @@ def test_inputs_matched_in_the_region():
     assert list(zip(out["region"], out["process"], out["value"])) == [
         ("AT", "ICMFINPRO00", 0.12), ("LT", "TB_X_LT_AT", 0.12), ("LT", "ICMFINPRO00", 0.1)]
     assert "pset_ci_regional" not in out.columns
+
+
+def test_end_of_life_zero_only_with_a_lifetime():
+    """A single stock gets its end-of-life zero at stock year + lifetime only where a lifetime is given (Veda): the
+    tertiary fuel techs COM*00, without one, kept their stock in the published model; with a default life of 30 the
+    regenerated NetZero lost it in 2040 and came out 0.5 % costlier."""
+    df = DataFrame(
+        [("AT", "INFSTMGAS00", "NCAP_TLIFE", 30), ("AT", "TRA_MOT_GAS", "LIFE", 12)],
+        columns=["region", "process", "original_attr", "value"],
+    )
+    stock = DataFrame(
+        [("AT", "INFSTMGAS00", "PRC_RESID", 2010), ("AT", "TRA_MOT_GAS", "PRC_RESID", 2010),
+         ("AT", "COMBIO00", "PRC_RESID", 2010)],
+        columns=["region", "process", "attribute", "year"],
+    ).set_index(["region", "process"])
+    out = transforms._end_of_life_zeros(df, stock)
+    assert sorted(zip(out["process"], out["year"], out["value"])) == [("INFSTMGAS00", 2040, 0), ("TRA_MOT_GAS", 2022, 0)]

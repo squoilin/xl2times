@@ -4535,6 +4535,26 @@ def _assign_cost(df: DataFrame, veda_ire_sets: DataFrame) -> DataFrame:
     return df
 
 
+def _end_of_life_zeros(df: DataFrame, stock: DataFrame) -> DataFrame:
+    """A stock given once (STOCK of one year, by region and process) gets a zero at that year plus the process's
+    lifetime, as Veda writes it; only where a lifetime is given: without one, Veda writes no end-of-life zero and TIMES
+    keeps the stock (the tertiary fuel techs COM*00 and RSDHET00 had their stock end in 2040 with a default life of 30,
+    the regenerated NetZero 0.5 % costlier, its salvage value 6 % lower)."""
+    life_rp = (
+        df[df["original_attr"].isin({"NCAP_TLIFE", "LIFE"})]
+        .drop_duplicates(subset=["region", "process"], keep="last")
+        .set_index(["region", "process"])["value"]
+    )
+    rows = stock.merge(life_rp, how="inner", left_index=True, right_index=True)
+    rows = rows[pd.to_numeric(rows["value"], errors="coerce").notna()]
+    rows["value"] = rows["value"].astype(float).round().astype(int)
+    # a lifetime of 1 year: a zero would not matter
+    rows = rows[rows["value"] != 1]
+    rows["year"] = rows["year"] + rows["value"]
+    rows["value"] = 0
+    return rows.reset_index()
+
+
 def apply_final_fixup(
     config: Config,
     tables: dict[str, DataFrame],
@@ -4649,33 +4669,10 @@ def apply_final_fixup(
         # Index of region/process with STOCK specified only once
         i_single_stock = ~df_rp.index.duplicated(keep=False)
         # (Veda also writes the end-of-life zero of a zero stock)
-        # TODO: TIMES already handles this. Drop?
         if any(i_single_stock):
-            default_life = 30
-            life_rp = (
-                df[df["original_attr"].isin({"NCAP_TLIFE", "LIFE"})]
-                .drop_duplicates(subset=["region", "process"], keep="last")
-                .set_index(["region", "process"])["value"]
-            )
-            stock_rows = df_rp[["attribute", "year"]][i_single_stock].merge(
-                life_rp, how="left", left_index=True, right_index=True
-            )
-            # Use default if lifetime not specified
-            stock_rows.loc[stock_rows["value"].isna(), "value"] = default_life
-            # TODO: Validate that lifetime is integer and warn user if not?
-            i_integer = stock_rows["value"].apply(lambda x: isinstance(x, int))
-            if any(~i_integer):
-                stock_rows.loc[~i_integer, "value"] = stock_rows["value"][
-                    ~i_integer
-                ].apply(lambda x: round(x))
-            # Exclude rows with a lifetime of 1 year, since inserting a zero would not matter
-            stock_rows = stock_rows[stock_rows["value"] != 1]
-            # Calculate the year in which STOCK is zero
-            stock_rows["year"] = stock_rows["year"] + stock_rows["value"]
-            # Specify stock value zero
-            stock_rows["value"] = 0
-            stock_rows = stock_rows.reset_index()
-            df_list.append(stock_rows)
+            stock_rows = _end_of_life_zeros(df, df_rp[["attribute", "year"]][i_single_stock])
+            if not stock_rows.empty:
+                df_list.append(stock_rows)
 
         df = pd.concat(df_list)
     # Make IRE_FLO out of EFF for IRE processes
