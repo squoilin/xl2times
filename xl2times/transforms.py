@@ -8,7 +8,6 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import replace
 from functools import reduce
 from itertools import groupby
-from multiprocessing import cpu_count
 from pathlib import Path
 from typing import Any
 
@@ -27,7 +26,7 @@ from .datatypes import (
     Tag,
     TimesModel,
 )
-from .utils import max_workers
+from .utils import max_workers, worker_count
 
 csets_ordered_for_pcg = ["DEM", "MAT", "NRG", "ENV", "FIN"]
 default_pcg_suffixes = [
@@ -3377,9 +3376,9 @@ def _generate_new_records(
 
     results = []
     # Heuristic for deciding when to process in parallel
-    if len(updates) > 100 and cpu_count() > 3:
+    n_workers = worker_count()
+    if len(updates) > 100 and n_workers > 1:
         # Process queries in parallel using ProcessPoolExecutor
-        n_workers = cpu_count() // 2
 
         with ProcessPoolExecutor(max_workers=n_workers) as executor:
             actual_n_workers = executor._max_workers  # pyright: ignore

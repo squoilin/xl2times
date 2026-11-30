@@ -24,9 +24,28 @@ from pandas.core.frame import DataFrame
 
 from . import datatypes
 
+
+
+def available_cpus() -> int:
+    """The CPUs this process may run on: a Slurm job's allocation, not the node's count (os.cpu_count() is 384 on
+    nic6's nodes, where a 56-core job then started 192 workers, each with a copy of the data: out of memory)."""
+    try:
+        return len(os.sched_getaffinity(0))
+    except AttributeError:
+        return os.cpu_count() or 1
+
+
+def worker_count(cap: int = 8) -> int:
+    """Workers of a process pool: XL2TIMES_WORKERS if set, else the available CPUs up to `cap` (each worker holds
+    a copy of the table it works on)."""
+    env = os.environ.get("XL2TIMES_WORKERS")
+    if env:
+        return max(1, int(env))
+    return max(1, min(cap, available_cpus()))
+
+
 # prevent excessive number of processes in Windows and high cpu-count machines
-# TODO make this a cli param or global setting?
-max_workers: int = 4 if os.name == "nt" else min(16, os.cpu_count() or 16)
+max_workers: int = 4 if os.name == "nt" else min(16, available_cpus())
 
 
 def apply_composite_tag(table: datatypes.EmbeddedXlTable) -> datatypes.EmbeddedXlTable:

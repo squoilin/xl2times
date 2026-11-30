@@ -588,3 +588,17 @@ def test_unavailable_module_drops_its_own_flows(config):
     transforms.enforce_availability(config, tables, model)
     assert list(model.topology["commodity"]) == ["INDELC"]
     assert tables[transforms.Tag.fi_t].empty
+
+
+def test_worker_count_follows_the_allocation(monkeypatch):
+    """Pools are sized by the CPUs the process may use (a Slurm allocation), capped, not by the node's CPU count:
+    on nic6 (384 CPUs per node) a 56-core job started 192 workers, each with a copy of the data table, and ran out
+    of its 106 GB."""
+    monkeypatch.delenv("XL2TIMES_WORKERS", raising=False)
+    monkeypatch.setattr(utils.os, "sched_getaffinity", lambda pid: set(range(56)), raising=False)
+    monkeypatch.setattr(utils.os, "cpu_count", lambda: 384)
+    assert utils.available_cpus() == 56 and utils.worker_count() == 8
+    monkeypatch.setattr(utils.os, "sched_getaffinity", lambda pid: {0, 1, 2}, raising=False)
+    assert utils.worker_count() == 3
+    monkeypatch.setenv("XL2TIMES_WORKERS", "2")
+    assert utils.worker_count() == 2
