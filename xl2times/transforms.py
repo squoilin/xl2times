@@ -4555,6 +4555,19 @@ def _end_of_life_zeros(df: DataFrame, stock: DataFrame) -> DataFrame:
     return rows.reset_index()
 
 
+def _base_zero_flows(df: DataFrame) -> pd.Series:
+    """The base-year templates' INPUT/OUTPUT records of 0 that Veda does not write: a 0 is no flow, unless it
+    overrides another value of the same flow in its region (a region's 0 over the all-region default), whatever the
+    year of that value. With a base year after the templates' year column (2019 for the "2010" column of IND's
+    IIS: the default 0.9 of IISSINTER00's coke-oven gas in 2010, Romania's 0 in 2019), matching on the year as well
+    dropped the region's 0 and left the default: Romania's sinter burnt coke-oven gas the country does not make."""
+    io = df["original_attr"].astype(str).str.upper().isin({"INPUT", "OUTPUT"}) & (df["module_type"] == "base")
+    value = pd.to_numeric(df["value"], errors="coerce")
+    key = [df[c].astype(str) for c in ["region", "process", "cg"] if c in df.columns]
+    others = (io & (value != 0)).groupby(key).transform("any")
+    return io & (value == 0) & ~others
+
+
 def apply_final_fixup(
     config: Config,
     tables: dict[str, DataFrame],
@@ -4571,15 +4584,7 @@ def apply_final_fixup(
         _populate_defaults(Tag.fi_t, df, col, config, "original_attr")
     _populate_calculated_defaults(df, model)
 
-    # Veda writes no INPUT/OUTPUT of 0 of the base-year templates (no flow), unless it overrides another value of
-    # the same flow (a region's 0 over the all-region default)
-    io = df["original_attr"].astype(str).str.upper().isin({"INPUT", "OUTPUT"}) & (
-        df["module_type"] == "base"
-    )
-    value = pd.to_numeric(df["value"], errors="coerce")
-    key = [df[c].astype(str) for c in ["region", "process", "cg", "year"] if c in df.columns]
-    others = (io & (value != 0)).groupby(key).transform("any")
-    df = df[~(io & (value == 0) & ~others)]
+    df = df[~_base_zero_flows(df)]
     # Veda's END (last year of new capacity) is PRC_NOFF from the year after to EOH
     i = df["original_attr"].astype(str).str.upper() == "END"
     if i.any():

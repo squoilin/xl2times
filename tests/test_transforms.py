@@ -651,3 +651,18 @@ def test_end_of_life_zero_only_with_a_lifetime():
     ).set_index(["region", "process"])
     out = transforms._end_of_life_zeros(df, stock)
     assert sorted(zip(out["process"], out["year"], out["value"])) == [("INFSTMGAS00", 2040, 0), ("TRA_MOT_GAS", 2022, 0)]
+
+
+def test_region_zero_over_a_default_of_another_year():
+    """IIS's sinter (IISSINTER00) takes coke-oven gas at 0.9 in the templates' year column (2010) and at 0 in Romania's
+    column, which goes to the base year: with the 2010 base both were 2010 and the 0 was written; with the 2019 base
+    the 0 (2019) was matched against the default by year, dropped, and Romania's sinter burnt the default's coke-oven
+    gas (a 0.9 PJ dummy: Romania makes none). A lone 0 is still no flow."""
+    df = DataFrame(
+        [("RO", "IISSINTER00", "INDCOG", 2010, "INPUT", 0.9), ("RO", "IISSINTER00", "INDCOG", 2019, "INPUT", 0.0),
+         ("RO", "IISSINTER00", "INDCOK", 2019, "INPUT", 1.8), ("AT", "NEUDEMAND00", "OILRFG", 2019, "INPUT", 0.0),
+         ("AT", "IISSINTER00", "INDCOG", 2010, "INPUT", 0.9)],
+        columns=["region", "process", "cg", "year", "original_attr", "value"],
+    ).assign(module_type="base")
+    assert list(transforms._base_zero_flows(df)) == [False, False, False, True, False]
+    assert not transforms._base_zero_flows(df.assign(module_type="subres")).any()
