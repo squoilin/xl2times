@@ -21,7 +21,9 @@ from .datatypes import Config, DataModule, EmbeddedXlTable, TimesModel
 _log_sep = "=" * 80 + "\n"
 
 
-cache_dir = Path.home() / ".cache/xl2times/"
+# XL2TIMES_CACHE: another folder than ~/.cache/xl2times (a cluster's home has a file quota: the ISES-EU-TIMES runs'
+# pickles, one per workbook version, filled nic5's 200k files and the jobs failed with "Disk quota exceeded")
+cache_dir = Path(os.environ.get("XL2TIMES_CACHE") or Path.home() / ".cache/xl2times/")
 cache_dir.mkdir(exist_ok=True, parents=True)
 
 

@@ -168,3 +168,18 @@ class TestUtils:
 
 if __name__ == "__main__":
     TestUtils().test_explode()
+
+
+def test_cache_dir_from_environment(tmp_path):
+    """XL2TIMES_CACHE moves the workbook cache out of the home: on a cluster whose home has a file quota, one pickle
+    per workbook version filled it and the runs failed with "Disk quota exceeded" (ISES-EU-TIMES, 11 Dec 2026)."""
+    import os
+    import subprocess
+    import sys
+
+    target = tmp_path / "x2t-cache"
+    code = "import xl2times.main as m; print(m.cache_dir)"
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                         env={**os.environ, "XL2TIMES_CACHE": str(target)}, timeout=120)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip().endswith("x2t-cache") and target.is_dir()
